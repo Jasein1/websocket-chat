@@ -2,36 +2,55 @@ UDP chat and benchmark setup
 ============================
 
 The existing browser chat remains on its original FastAPI WebSocket (TCP)
-implementation. UDP is a separate listener inside the web container on UDP
-port 9992. Nginx continues to proxy only HTTP/WebSocket TCP traffic; Docker
-publishes UDP directly on the same host port.
+implementation. Render web services do not expose public UDP ports, so the UDP
+listener must run on a separate host that supports inbound UDP (for example, a
+small VPS with a public IP). Render continues to serve the web app, HTTPS
+control API, and WebSocket chat; the separate UDP host handles UDP chat and
+benchmark datagrams.
 
-Cloud deployment configuration
-------------------------------
-Set these environment variables on the cloud deployment:
+Configure the Render web service
+--------------------------------
+Set these environment variables on Render:
 
   UDP_PORT=9992
-  UDP_TEST_TARGET_HOST=<cloud server's public IP or DNS name>
+  UDP_TEST_TARGET_HOST=<UDP VPS public IP or DNS name>
   UDP_CHAT_TOKEN=<long random secret shared with local agents>
+
+The web app uses UDP_TEST_TARGET_HOST for the benchmark destination and
+UDP_CHAT_TOKEN to authenticate local agents over HTTPS.
+
+Run the UDP listener on the public VPS
+--------------------------------------
+Install Docker and Docker Compose on the VPS, get this repository there, and
+set the following environment variables in the VPS shell or its environment
+file:
+
+  UDP_PORT=9992
+  UDP_CHAT_TOKEN=<same long random secret as Render>
   UDP_BENCH_DROP_FIRST=0
 
-The UDP chat listener needs the UDP_CHAT_TOKEN for challenge-response
-authentication. The secret is not sent in the UDP auth packets; it is sent
-only over HTTPS between the local agent and the web application. Chat and
-benchmark UDP JSON payloads are intentionally plaintext and visible to
-Wireshark. Do not send sensitive chat content.
+Start only the UDP service from the repository directory:
 
-The cloud security group and host firewall must allow inbound UDP 9992. If the
-server is behind a router, forward UDP 9992 to the server. Rebuild/redeploy the
-web container after changing its configuration.
+  docker compose up -d --build udp
+
+Allow inbound UDP 9992 in both the VPS provider firewall/security group and
+the VPS host firewall. Verify the listener is running with:
+
+  docker compose logs -f udp
+
+Do not configure Render to run udp_server.py or expect Render to receive
+inbound UDP. After changing Render's environment variables, redeploy the web
+service. After changing the VPS listener or its environment, rebuild/restart
+the UDP service there.
 
 Start a local UDP chat agent
 ----------------------------
 Each browser user who wants UDP chat runs one local agent. Set the agent secret
-to the same value configured as UDP_CHAT_TOKEN:
+to the same UDP_CHAT_TOKEN configured on Render and the VPS, and use the VPS
+public address as --host:
 
   $env:UDP_CHAT_AGENT_TOKEN="<same random secret>"
-  python udp_sender_receiver.py chat-agent --server-url "https://<app-domain>" --host "<UDP_TEST_TARGET_HOST>" --username "<chat-username>"
+  python udp_sender_receiver.py chat-agent --server-url "https://<render-app-domain>" --host "<UDP-VPS-public-host>" --username "<chat-username>"
 
 Log in to the app with that same username, then select UDP or type:
 
@@ -49,17 +68,17 @@ and message display.
 UDP benchmark
 -------------
 With the local chat agent running, type `/bench` in the chat or visit
-`/udp-test`. The agent sends 100 numbered UDP benchmark datagrams to the
-configured cloud address and measures ACK RTT using its own monotonic clock.
-The benchmark page reports progress, loss, reordering, and average RTT.
+`/udp-test`. The agent sends 100 numbered UDP benchmark datagrams directly to
+the VPS and measures ACK RTT using its own monotonic clock. The benchmark page
+reports progress, loss, reordering, and average RTT.
 
-To run a standalone receiver instead of the app-integrated listener:
+To run the standalone sender/receiver instead of the chat listener:
 
   python udp_sender_receiver.py recv --port 9992 --ack
   python udp_sender_receiver.py send --host <receiver-address> --port 9992 --ack --retries 2
 
-Do not run the standalone receiver on port 9992 at the same time as the
-app-integrated listener on that host.
+Do not run the standalone receiver on port 9992 at the same time as the UDP
+chat service on that host.
 
 Wireshark
 ---------

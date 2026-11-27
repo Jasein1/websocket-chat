@@ -7,9 +7,18 @@ services:
       UDP_PORT: ${UDP_PORT:-9992}
       UDP_TEST_TARGET_HOST: ${UDP_TEST_TARGET_HOST:-}
       UDP_CHAT_TOKEN: ${UDP_CHAT_TOKEN:-}
-      UDP_BENCH_DROP_FIRST: ${UDP_BENCH_DROP_FIRST:-0}
     expose:
       - "8000"
+
+  udp:
+    build: .
+    container_name: csc423_chat_udp
+    restart: unless-stopped
+    command: ["python", "udp_server.py"]
+    environment:
+      UDP_PORT: ${UDP_PORT:-9992}
+      UDP_CHAT_TOKEN: ${UDP_CHAT_TOKEN:-}
+      UDP_BENCH_DROP_FIRST: ${UDP_BENCH_DROP_FIRST:-0}
     ports:
       - "${UDP_PORT:-9992}:${UDP_PORT:-9992}/udp"
 
