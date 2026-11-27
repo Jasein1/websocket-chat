@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UDP Benchmark</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #1e1f22;
+      color: #dbdee1;
+    }
+    body { margin: 0; padding: 2rem 1rem; }
+    main { max-width: 860px; margin: 0 auto; }
+    a { color: #9aa4ff; }
+    .card { background: #2b2d31; border-radius: 10px; padding: 1.25rem; margin: 1rem 0; }
+    .muted { color: #b5bac1; }
+    code { background: #1e1f22; padding: 0.2rem 0.35rem; border-radius: 4px; overflow-wrap: anywhere; }
+    button { border: 0; border-radius: 6px; padding: 0.7rem 1rem; background: #5865f2; color: white; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { padding: 0.65rem; border-bottom: 1px solid #44464d; text-align: left; }
+    #status { min-height: 1.5rem; }
+    pre { white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <main>
+    <p><a href="/">← Back to chat</a></p>
+    <h1>UDP Internet Benchmark</h1>
+    <p class="muted">
+      The browser cannot send raw UDP. This page queues a bounded test for the
+      Python agent running on your local machine; the agent sends JSON UDP
+      packets to the configured cloud receiver and reports progress here over
+      HTTPS.
+    </p>
+
+    <section class="card">
+      <h2>Target</h2>
+      {% if agent_configured %}
+      <p><code>{{ target_host }}:{{ target_port }}/udp</code></p>
+      <p class="muted">100 messages, 10 ms pacing, ACKs enabled, up to 2 retries.</p>
+      <button id="startButton" type="button">Queue UDP test</button>
+      {% else %}
+      <p>UDP web trigger is not configured. Set <code>UDP_TEST_TARGET_HOST</code> and
+        <code>UDP_TEST_AGENT_TOKEN</code> on the web service and restart it.</p>
+      {% endif %}
+      <p id="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="card">
+      <h2>Live results</h2>
+      <table>
+        <thead>
+          <tr><th>Sent</th><th>Received (ACK)</th><th>Loss</th><th>Out of order</th><th>Average RTT</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td id="sent">0 / 100</td>
+            <td id="received">0 / 100</td>
+            <td id="loss">—</td>
+            <td id="order">—</td>
+            <td id="rtt">—</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Start the local agent</h2>
+      <p>On your local computer, with <code>udp_sender_receiver.py</code> available, start the same agent used by UDP chat:</p>
+      <pre><code id="agentCommand"></code></pre>
+      <p class="muted">
+        Set <code>UDP_CHAT_AGENT_TOKEN</code> locally to the same secret configured
+        on the web service. Keep the receiver's UDP port open. Stop the agent with
+        Ctrl+C when finished.
+      </p>
+    </section>
+  </main>
+  <script>
+    const targetHost = {{ target_host | tojson }};
+    const targetPort = {{ target_port | tojson }};
+    const command = `python udp_sender_receiver.py chat-agent --server-url "${window.location.origin}" --host "${targetHost}" --username "YOUR_USERNAME" --port ${targetPort}`;
+    document.getElementById("agentCommand").textContent = command;
+
+    const button = document.getElementById("startButton");
+    const status = document.getElementById("status");
+    let activeRun = null;
+    let pollTimer = null;
+
+    async function refreshRun() {
+      if (!activeRun) return;
+      try {
+        const response = await fetch(`/api/udp-test/runs/${encodeURIComponent(activeRun)}`);
+        const run = await response.json();
+        if (!response.ok) throw new Error(run.detail || "Could not read run status");
+        document.getElementById("sent").textContent = `${run.sent} / ${run.count}`;
+        document.getElementById("received").textContent = `${run.acks} / ${run.count}`;
+        document.getElementById("loss").textContent =
+          run.sent ? `${((run.sent - run.acks) / run.sent * 100).toFixed(1)}%` : "—";
+        const outOfOrder = run.ack_order.reduce(
+          (total, seq, index, list) => total + (index > 0 && seq < list[index - 1] ? 1 : 0),
+          0
+        );
+        document.getElementById("order").textContent = outOfOrder;
+        document.getElementById("rtt").textContent =
+          run.rtt_avg_ms == null ? "—" : `${run.rtt_avg_ms.toFixed(2)} ms`;
+        status.textContent = run.error ? `Error: ${run.error}` : `Status: ${run.status}`;
+        if (["complete", "error"].includes(run.status)) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          button.disabled = false;
+        }
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    if (button) {
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        status.textContent = "Queueing test for the local agent…";
+        try {
+          const response = await fetch("/api/udp-test/runs", { method: "POST" });
+          const run = await response.json();
+          if (!response.ok) throw new Error(run.detail || "Could not queue UDP test");
+          activeRun = run.id;
+          await refreshRun();
+          pollTimer = setInterval(refreshRun, 500);
+        } catch (error) {
+          status.textContent = error.message;
+          button.disabled = false;
+        }
+      });
+    }
+  </script>
+</body>
+</html>

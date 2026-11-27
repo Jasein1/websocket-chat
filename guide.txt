@@ -1,0 +1,72 @@
+UDP chat and benchmark setup
+============================
+
+The existing browser chat remains on its original FastAPI WebSocket (TCP)
+implementation. UDP is a separate listener inside the web container on UDP
+port 9992. Nginx continues to proxy only HTTP/WebSocket TCP traffic; Docker
+publishes UDP directly on the same host port.
+
+Cloud deployment configuration
+------------------------------
+Set these environment variables on the cloud deployment:
+
+  UDP_PORT=9992
+  UDP_TEST_TARGET_HOST=<cloud server's public IP or DNS name>
+  UDP_CHAT_TOKEN=<long random secret shared with local agents>
+  UDP_BENCH_DROP_FIRST=0
+
+The UDP chat listener needs the UDP_CHAT_TOKEN for challenge-response
+authentication. The secret is not sent in the UDP auth packets; it is sent
+only over HTTPS between the local agent and the web application. Chat and
+benchmark UDP JSON payloads are intentionally plaintext and visible to
+Wireshark. Do not send sensitive chat content.
+
+The cloud security group and host firewall must allow inbound UDP 9992. If the
+server is behind a router, forward UDP 9992 to the server. Rebuild/redeploy the
+web container after changing its configuration.
+
+Start a local UDP chat agent
+----------------------------
+Each browser user who wants UDP chat runs one local agent. Set the agent secret
+to the same value configured as UDP_CHAT_TOKEN:
+
+  $env:UDP_CHAT_AGENT_TOKEN="<same random secret>"
+  python udp_sender_receiver.py chat-agent --server-url "https://<app-domain>" --host "<UDP_TEST_TARGET_HOST>" --username "<chat-username>"
+
+Log in to the app with that same username, then select UDP or type:
+
+  /switch udp
+
+Return to the existing WebSocket/TCP chat with:
+
+  /switch tcp
+
+Only text messages are supported in UDP mode. GIFs and voice notes remain
+available in TCP mode. UDP peers send plaintext JSON datagrams directly to the
+cloud UDP listener; the browser talks to its local app over HTTPS for control
+and message display.
+
+UDP benchmark
+-------------
+With the local chat agent running, type `/bench` in the chat or visit
+`/udp-test`. The agent sends 100 numbered UDP benchmark datagrams to the
+configured cloud address and measures ACK RTT using its own monotonic clock.
+The benchmark page reports progress, loss, reordering, and average RTT.
+
+To run a standalone receiver instead of the app-integrated listener:
+
+  python udp_sender_receiver.py recv --port 9992 --ack
+  python udp_sender_receiver.py send --host <receiver-address> --port 9992 --ack --retries 2
+
+Do not run the standalone receiver on port 9992 at the same time as the
+app-integrated listener on that host.
+
+Wireshark
+---------
+Capture on the active network adapter and use:
+
+  udp.port == 9992
+
+JSON packets are UTF-8 plaintext and Wireshark can decode them as UDP data.
+TCP chat remains the existing WebSocket connection; on an HTTPS deployment,
+its payload is TLS-encrypted on the network and will not appear as plaintext.

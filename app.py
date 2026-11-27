@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextlib import asynccontextmanager
 import json
 from typing import Dict, List, Optional, Any
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -6,9 +7,26 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 from starlette.responses import Response
+from udp_test_api import router as udp_test_router
+from udp_chat import start_udp_listener, stop_udp_listener
+from udp_chat_api import router as udp_chat_api_router
 
-app: FastAPI = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    start_udp_listener()
+    app.state.udp_listener_started = True
+    try:
+        yield
+    finally:
+        stop_udp_listener()
+        app.state.udp_listener_started = False
+
+
+app: FastAPI = FastAPI(lifespan=lifespan)
 templates: Jinja2Templates = Jinja2Templates(directory="templates")
+app.include_router(udp_test_router)
+app.include_router(udp_chat_api_router)
 
 
 class ChatRoomManager:

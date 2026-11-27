@@ -167,6 +167,14 @@
       background: rgba(35, 165, 90, 0.15); color: var(--discord-green); display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0;
     }
     .socket-status-pill.offline { background: rgba(242, 63, 67, 0.15); color: var(--discord-red); }
+    .transport-controls { display: flex; align-items: center; gap: 0.35rem; }
+    .transport-btn {
+      border: 1px solid var(--discord-border); border-radius: 5px; background: transparent;
+      color: var(--discord-text-muted); padding: 0.3rem 0.55rem; font-size: 0.72rem;
+      font-weight: 700; cursor: pointer;
+    }
+    .transport-btn.active { color: #fff; background: var(--discord-blurple); border-color: var(--discord-blurple); }
+    .transport-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     /* Messages Stream */
     .chat-feed { flex: 1; overflow-y: auto; padding: 0.8rem 0.75rem; display: flex; flex-direction: column; gap: 0.85rem; }
@@ -556,6 +564,14 @@
                   <span>general</span>
                 </div>
               </li>
+              <li class="channel-item">
+                <a href="/udp-test" style="color: inherit; text-decoration: none; width: 100%;">
+                  <div class="channel-left">
+                    <span class="channel-prefix">↗</span>
+                    <span>UDP Benchmark</span>
+                  </div>
+                </a>
+              </li>
             </ul>
           </div>
 
@@ -595,8 +611,12 @@
             <span id="activeTargetTitle">general</span>
           </div>
         </div>
-        <div id="socketBadge" class="socket-status-pill offline">
-          <span id="socketStatusText">Disconnected</span>
+        <div class="transport-controls" aria-label="Chat transport">
+          <button type="button" id="tcpTransportButton" class="transport-btn active" onclick="switchProtocol('tcp')" disabled>TCP</button>
+          <button type="button" id="udpTransportButton" class="transport-btn" onclick="switchProtocol('udp')" disabled>UDP</button>
+          <div id="socketBadge" class="socket-status-pill offline">
+            <span id="socketStatusText">Disconnected</span>
+          </div>
         </div>
       </header>
 
@@ -671,6 +691,10 @@
   <script>
     let socket = null;
     let myUsername = "";
+    let currentProtocol = "tcp";
+    let udpPollTimer = null;
+    let udpBenchTimer = null;
+    let udpPollInProgress = false;
     let activeTarget = "all";
     let typingTimer = null;
     let mediaRecorder = null;
@@ -699,6 +723,8 @@
     const typingBar = document.getElementById("typingBar");
     const socketBadge = document.getElementById("socketBadge");
     const socketStatusText = document.getElementById("socketStatusText");
+    const tcpTransportButton = document.getElementById("tcpTransportButton");
+    const udpTransportButton = document.getElementById("udpTransportButton");
     const emojiPopover = document.getElementById("emojiPopover");
     const gifPopover = document.getElementById("gifPopover");
     const sidebarWrapper = document.getElementById("sidebarWrapper");
@@ -782,6 +808,10 @@
     });
 
     function handleVoiceNoteRequest() {
+      if (currentProtocol === "udp") {
+        window.alert("Voice notes are available only in TCP mode.");
+        return;
+      }
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         window.alert("Connect to the chat server before recording a voice note.");
         return;
@@ -1147,6 +1177,7 @@
     }
 
     function handleTypingNotification() {
+      if (currentProtocol !== "tcp") return;
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify({ type: "typing", target: activeTarget }));
     }
@@ -1175,6 +1206,161 @@
       toggleMobileSidebar(false);
     }
 
+    function updateProtocolControls() {
+      tcpTransportButton.classList.toggle("active", currentProtocol === "tcp");
+      udpTransportButton.classList.toggle("active", currentProtocol === "udp");
+      if (currentProtocol === "udp") {
+        socketBadge.className = "socket-status-pill";
+        socketStatusText.textContent = "UDP Agent";
+      } else if (socket && socket.readyState === WebSocket.OPEN) {
+        socketBadge.className = "socket-status-pill";
+        socketStatusText.textContent = "TCP WebSocket";
+      } else {
+        socketBadge.className = "socket-status-pill offline";
+        socketStatusText.textContent = "Disconnected";
+      }
+    }
+
+    async function switchProtocol(protocol) {
+      if (!myUsername || !["tcp", "udp"].includes(protocol)) return;
+      if (protocol === currentProtocol) return;
+
+      if (protocol === "udp") {
+        try {
+          const statusUrl = `/api/udp-chat/status?username=${encodeURIComponent(myUsername)}`;
+          const initialResponse = await fetch(statusUrl);
+          const initialState = await initialResponse.json();
+          if (!initialResponse.ok) throw new Error(initialState.detail || "Could not check UDP agent status");
+          if (!initialState.host) {
+            typingBar.textContent = "The cloud UDP target is not configured (UDP_TEST_TARGET_HOST).";
+            return;
+          }
+          const authResponse = await fetch(
+            `/api/udp-chat/agent/command?username=${encodeURIComponent(myUsername)}&action=auth`,
+            { method: "POST" }
+          );
+          if (!authResponse.ok) throw new Error("Could not request UDP agent authentication");
+
+          let online = initialState.online;
+          for (let attempt = 0; !online && attempt < 20; attempt++) {
+            await new Promise(resolve => window.setTimeout(resolve, 400));
+            const response = await fetch(statusUrl);
+            const state = await response.json();
+            if (!response.ok) throw new Error(state.detail || "Could not check UDP agent status");
+            online = state.online;
+          }
+          if (!online) {
+            await fetch(
+              `/api/udp-chat/agent/command?username=${encodeURIComponent(myUsername)}&action=quit`,
+              { method: "POST" }
+            );
+            typingBar.textContent =
+              `Start the local UDP agent first: python udp_sender_receiver.py chat-agent ` +
+              `--server-url "${window.location.origin}" --host "${initialState.host}" ` +
+              `--username "${myUsername}"`;
+            return;
+          }
+          currentProtocol = "udp";
+          udpPollTimer = window.setInterval(pollUdpMessages, 400);
+          typingBar.textContent = "UDP chat active. Use /switch tcp to return to TCP.";
+        } catch (error) {
+          typingBar.textContent = `Could not switch to UDP: ${error.message}`;
+          return;
+        }
+      } else {
+        if (udpPollTimer !== null) {
+          window.clearInterval(udpPollTimer);
+          udpPollTimer = null;
+        }
+        try {
+          await fetch(
+            `/api/udp-chat/agent/command?username=${encodeURIComponent(myUsername)}&action=quit`,
+            { method: "POST" }
+          );
+        } catch (error) {
+          console.error("Could not notify the UDP agent to leave:", error);
+        }
+        currentProtocol = "tcp";
+        typingBar.textContent = "TCP chat active.";
+      }
+      updateProtocolControls();
+      chatInput.placeholder = `Message ${activeTarget === "all" ? "#general" : "@" + activeTargetTitle.textContent}`;
+    }
+
+    async function pollUdpMessages() {
+      if (currentProtocol !== "udp" || udpPollInProgress || !myUsername) return;
+      udpPollInProgress = true;
+      try {
+        const response = await fetch(`/api/udp-chat/messages?username=${encodeURIComponent(myUsername)}`);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || "UDP message poll failed");
+        for (const message of payload.messages || []) {
+          const storageKey = message.target === "all" ? "all" :
+            (message.sender === myUsername ? message.target : message.sender);
+          if (!conversations[storageKey]) conversations[storageKey] = [];
+          conversations[storageKey].push(message);
+          if (storageKey === activeTarget) appendMessageToFeed(message);
+          else {
+            unreadCounts[storageKey] = (unreadCounts[storageKey] || 0) + 1;
+            updateUserListUI();
+          }
+        }
+      } catch (error) {
+        typingBar.textContent = `UDP receive error: ${error.message}`;
+      } finally {
+        udpPollInProgress = false;
+      }
+    }
+
+    async function startUdpBenchmark() {
+      if (udpBenchTimer !== null) return;
+      typingBar.textContent = "Queueing 100 UDP benchmark datagrams…";
+      try {
+        const response = await fetch("/api/udp-test/runs", { method: "POST" });
+        const run = await response.json();
+        if (!response.ok) throw new Error(run.detail || "Could not queue UDP benchmark");
+        typingBar.textContent = `UDP benchmark ${run.status}: ${run.id}`;
+        let finished = false;
+
+        const poll = async () => {
+          try {
+            const resultResponse = await fetch(`/api/udp-test/runs/${encodeURIComponent(run.id)}`);
+            const result = await resultResponse.json();
+            if (!resultResponse.ok) throw new Error(result.detail || "Could not read benchmark");
+            const loss = result.count ?
+              ((result.count - result.acks) / result.count * 100).toFixed(1) : "—";
+            const order = result.ack_order.reduce(
+              (total, seq, index, list) => total +
+                (index > 0 && seq < list[index - 1] ? 1 : 0), 0
+            );
+            typingBar.textContent =
+              `UDP bench ${result.status}: sent ${result.sent}/${result.count}, ` +
+              `received ${result.acks}, loss ${loss}%, out of order ${order}, ` +
+              `avg RTT ${result.rtt_avg_ms == null ? "—" : result.rtt_avg_ms.toFixed(2) + " ms"}` +
+              (result.error ? `; ${result.error}` : "");
+            if (["complete", "error"].includes(result.status)) {
+              finished = true;
+              if (udpBenchTimer !== null) {
+                window.clearInterval(udpBenchTimer);
+                udpBenchTimer = null;
+              }
+            }
+          } catch (error) {
+            typingBar.textContent = `UDP benchmark error: ${error.message}`;
+            finished = true;
+            if (udpBenchTimer !== null) {
+              window.clearInterval(udpBenchTimer);
+              udpBenchTimer = null;
+            }
+          }
+        };
+        await poll();
+        if (!finished) udpBenchTimer = window.setInterval(poll, 500);
+      } catch (error) {
+        typingBar.textContent = `UDP benchmark error: ${error.message}`;
+      }
+    }
+
     function joinChat() {
       const val = document.getElementById("usernameInput").value.trim();
       if (!val) return;
@@ -1188,13 +1374,13 @@
       socket = new WebSocket(wsUrl);
 
       socket.onopen = () => {
-        socketBadge.className = "socket-status-pill";
-        socketStatusText.textContent = "Live Socket";
+        tcpTransportButton.disabled = false;
+        udpTransportButton.disabled = false;
+        updateProtocolControls();
       };
 
       socket.onclose = () => {
-        socketBadge.className = "socket-status-pill offline";
-        socketStatusText.textContent = "Disconnected";
+        updateProtocolControls();
       };
 
       socket.onmessage = (event) => {
@@ -1204,6 +1390,8 @@
         } catch(e) {
           payload = { type: "message", target: "all", sender: "Unknown", content: event.data, kind: "text" };
         }
+
+        if (currentProtocol === "udp" && payload.type === "message") return;
 
         if (payload.type === "userlist") {
           window.lastKnownUsers = payload.users || [];
@@ -1270,7 +1458,45 @@
     function handleSendMessage(e) {
       e.preventDefault();
       const text = chatInput.value.trim();
-      if (!text || !socket || socket.readyState !== WebSocket.OPEN) return;
+      if (!text) return;
+
+      const command = text.match(/^\/(switch|bench)(?:\s+(\S+))?$/i);
+      if (command) {
+        chatInput.value = "";
+        const action = command[1].toLowerCase();
+        if (action === "switch") {
+          const protocol = (command[2] || "").toLowerCase();
+          if (!["tcp", "udp"].includes(protocol)) {
+            typingBar.textContent = "Usage: /switch tcp | /switch udp";
+            return;
+          }
+          switchProtocol(protocol);
+        } else {
+          startUdpBenchmark();
+        }
+        return;
+      }
+
+      if (currentProtocol === "udp") {
+        fetch("/api/udp-chat/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: myUsername,
+            target: activeTarget,
+            content: text
+          })
+        }).then(async response => {
+          const payload = await response.json();
+          if (!response.ok) throw new Error(payload.detail || "UDP message could not be queued");
+          typingBar.textContent = "UDP message sent.";
+        }).catch(error => {
+          typingBar.textContent = `UDP send error: ${error.message}`;
+        });
+        chatInput.value = "";
+        return;
+      }
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
 
       socket.send(JSON.stringify({
         type: "message",
@@ -1282,6 +1508,10 @@
     }
 
     function sendMediaPayload(kind, url) {
+      if (currentProtocol === "udp") {
+        window.alert("GIFs and voice notes are available only in TCP mode.");
+        return;
+      }
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify({
         type: "message",
