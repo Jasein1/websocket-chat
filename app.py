@@ -120,6 +120,8 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                     "kind": kind,
                     "content": content,
                 }
+                if "duration" in data:
+                    msg_payload["duration"] = data["duration"]
 
                 if target_chat == "all":
                     await manager.broadcast(msg_payload)

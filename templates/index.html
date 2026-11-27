@@ -206,6 +206,7 @@
       background: var(--discord-input); border-radius: 8px; display: flex; align-items: center;
       padding: 0.2rem 0.5rem; gap: 0.35rem;
     }
+    .composer-inner.hidden { display: none; }
     .composer-input {
       flex: 1; background: transparent; border: none; outline: none; padding: 0.65rem 0.3rem;
       color: var(--discord-header); font-size: 0.92rem; min-width: 0;
@@ -246,6 +247,145 @@
     ::-webkit-scrollbar { width: 4px; }
     ::-webkit-scrollbar-thumb { background: #1a1b1e; border-radius: 4px; }
 
+    /* Modal Overlays (Microphone Permission & Denied Dialogs) */
+    .discord-dialog-overlay {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.85);
+      backdrop-filter: blur(8px); display: none; align-items: center; justify-content: center; z-index: 220;
+      padding: 1rem;
+    }
+    .discord-dialog-overlay.open { display: flex; }
+    .discord-dialog-box {
+      background: var(--discord-sidebar); border-radius: 12px; padding: 1.6rem 1.4rem;
+      width: 100%; max-width: 440px; text-align: left; box-shadow: 0 16px 40px rgba(0,0,0,0.7);
+      border: 1px solid var(--discord-border); animation: dialogPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes dialogPopIn {
+      from { transform: scale(0.95); opacity: 0; }
+      to { transform: scale(1); opacity: 1; }
+    }
+    .dialog-header { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.8rem; }
+    .dialog-icon-badge {
+      width: 42px; height: 42px; border-radius: 50%; background: rgba(88, 101, 242, 0.18);
+      color: var(--discord-blurple); display: flex; align-items: center; justify-content: center;
+      font-size: 1.3rem; flex-shrink: 0;
+    }
+    .dialog-icon-badge.danger {
+      background: rgba(242, 63, 67, 0.18); color: var(--discord-red);
+    }
+    .dialog-header h3 { color: var(--discord-header); font-size: 1.15rem; font-weight: 700; margin-bottom: 2px; }
+    .dialog-body { color: var(--discord-text); font-size: 0.88rem; line-height: 1.45; margin-bottom: 1.25rem; }
+    .dialog-info-list {
+      background: var(--discord-darkest); border-radius: 8px; padding: 0.75rem;
+      display: flex; flex-direction: column; gap: 0.55rem; margin-top: 0.8rem;
+    }
+    .dialog-info-item { display: flex; align-items: flex-start; gap: 0.55rem; font-size: 0.82rem; color: var(--discord-text-muted); line-height: 1.4; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 0.6rem; }
+    .discord-btn-secondary {
+      padding: 0.65rem 1.1rem; background: transparent; border: 1px solid var(--discord-border);
+      border-radius: 6px; color: var(--discord-text); font-size: 0.88rem; font-weight: 600; cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .discord-btn-secondary:hover { background: rgba(255,255,255,0.06); color: #fff; }
+    .discord-btn-primary {
+      padding: 0.65rem 1.1rem; background: var(--discord-blurple); border: none;
+      border-radius: 6px; color: #fff; font-size: 0.88rem; font-weight: 600; cursor: pointer;
+      transition: background 0.15s; display: inline-flex; align-items: center; gap: 0.4rem;
+    }
+    .discord-btn-primary:hover { background: var(--discord-blurple-hover); }
+
+    /* Voice Note Recording Bar & Preview Bar */
+    .voice-recording-bar, .voice-preview-bar {
+      background: var(--discord-input); border-radius: 8px; display: none; align-items: center;
+      padding: 0.35rem 0.65rem; gap: 0.6rem; border: 1px solid rgba(88, 101, 242, 0.4);
+      position: relative; overflow: hidden; min-height: 44px;
+    }
+    .voice-recording-bar.active, .voice-preview-bar.active { display: flex; }
+    .rec-indicator {
+      display: flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; font-weight: 700;
+      color: var(--discord-red); flex-shrink: 0; letter-spacing: 0.05em;
+    }
+    .rec-pulse-dot {
+      width: 10px; height: 10px; border-radius: 50%; background: var(--discord-red);
+      box-shadow: 0 0 8px var(--discord-red);
+      animation: recPulse 1.2s infinite ease-in-out;
+    }
+    @keyframes recPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.25; transform: scale(0.85); }
+    }
+    .rec-timer {
+      font-size: 0.85rem; font-weight: 700; color: var(--discord-header); font-variant-numeric: tabular-nums;
+      flex-shrink: 0; min-width: 44px;
+    }
+    .rec-visualizer-container {
+      flex: 1; height: 28px; display: flex; align-items: center; justify-content: center;
+      overflow: hidden; min-width: 60px;
+    }
+    .rec-visualizer-canvas { width: 100%; height: 100%; display: block; }
+    .voice-bar-actions { display: flex; align-items: center; gap: 0.4rem; margin-left: auto; flex-shrink: 0; }
+    .voice-chip-btn {
+      padding: 0.45rem 0.7rem; border-radius: 6px; border: none; font-size: 0.8rem; font-weight: 600;
+      cursor: pointer; display: flex; align-items: center; gap: 0.3rem; transition: background 0.15s, transform 0.1s;
+    }
+    .voice-chip-btn:active { transform: scale(0.96); }
+    .voice-chip-btn.discard { background: rgba(242, 63, 67, 0.15); color: var(--discord-red); }
+    .voice-chip-btn.discard:hover { background: rgba(242, 63, 67, 0.28); }
+    .voice-chip-btn.review { background: rgba(255, 255, 255, 0.08); color: var(--discord-text); }
+    .voice-chip-btn.review:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
+    .voice-chip-btn.send { background: var(--discord-blurple); color: #fff; }
+    .voice-chip-btn.send:hover { background: var(--discord-blurple-hover); }
+
+    /* Voice Note Preview Dock Elements */
+    .vn-mini-play-btn {
+      width: 32px; height: 32px; border-radius: 50%; background: var(--discord-blurple);
+      border: none; color: #fff; display: flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0; font-size: 0.8rem; transition: background 0.15s, transform 0.1s;
+    }
+    .vn-mini-play-btn:hover { background: var(--discord-blurple-hover); transform: scale(1.06); }
+    .preview-waveform-col { flex: 1; display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+    .preview-meta { display: flex; justify-content: space-between; align-items: center; }
+
+    /* Voice Note Message Card in Chat Feed */
+    .voice-note-card {
+      display: flex; align-items: center; gap: 0.75rem; background: #2b2d31;
+      border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px;
+      padding: 0.65rem 0.85rem; max-width: 360px; width: 100%; margin-top: 0.3rem;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+    }
+    .vn-play-btn {
+      width: 38px; height: 38px; border-radius: 50%; background: var(--discord-blurple);
+      border: none; color: #fff; display: flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0; transition: transform 0.15s, background 0.15s;
+    }
+    .vn-play-btn:hover { background: var(--discord-blurple-hover); transform: scale(1.06); }
+    .vn-play-btn svg { width: 15px; height: 15px; fill: currentColor; }
+    .vn-content-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+    .vn-meta-row { display: flex; align-items: center; justify-content: space-between; font-size: 0.72rem; }
+    .vn-label { color: var(--discord-text-muted); font-weight: 600; display: flex; align-items: center; gap: 0.3rem; }
+    .vn-duration { color: var(--discord-text-muted); font-variant-numeric: tabular-nums; font-weight: 600; }
+    .vn-track-wrap { display: flex; align-items: center; position: relative; width: 100%; }
+    .vn-slider {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 5px;
+      border-radius: 3px; background: rgba(255, 255, 255, 0.16); outline: none; cursor: pointer;
+    }
+    .vn-slider::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%;
+      background: var(--discord-blurple); cursor: pointer; transition: transform 0.1s;
+    }
+    .vn-slider::-webkit-slider-thumb:hover { transform: scale(1.2); }
+    .vn-slider::-moz-range-thumb {
+      width: 14px; height: 14px; border-radius: 50%; background: var(--discord-blurple);
+      cursor: pointer; border: none;
+    }
+    .vn-speed-btn {
+      background: rgba(255, 255, 255, 0.06); border: 1px solid var(--discord-border);
+      border-radius: 4px; color: var(--discord-text-muted); font-size: 0.68rem; font-weight: 700;
+      padding: 0.2rem 0.4rem; cursor: pointer; flex-shrink: 0; transition: color 0.15s, background 0.15s;
+    }
+    .vn-speed-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+    .voice-mic-btn { transition: color 0.15s, transform 0.1s; }
+    .voice-mic-btn:hover { color: var(--discord-blurple); transform: scale(1.1); }
+
     /* ========================================================
        MOBILE RESPONSIVE BREAKPOINT (Portrait & Phone Screens)
        ======================================================== */
@@ -282,6 +422,10 @@
       .composer-wrapper {
         padding: 0 0.5rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
       }
+
+      .rec-visualizer-container { min-width: 36px; }
+      .voice-chip-btn { padding: 0.4rem 0.5rem; font-size: 0.74rem; }
+      .voice-note-card { max-width: 100%; }
     }
 
     /* Landscape Mode adjustments for mobile devices */
@@ -308,6 +452,75 @@
       <p>Enter your username to connect to the CSC 423 Discord Hub.</p>
       <input type="text" id="usernameInput" class="discord-input-field" placeholder="Username (e.g. Jason)..." autocomplete="off" />
       <button class="discord-btn" onclick="joinChat()">Connect to Server</button>
+    </div>
+  </div>
+
+  <!-- Microphone Permission Request Modal -->
+  <div id="micPermissionModal" class="discord-dialog-overlay">
+    <div class="discord-dialog-box">
+      <div class="dialog-header">
+        <div class="dialog-icon-badge">🎙️</div>
+        <div>
+          <h3>Microphone Access Required</h3>
+          <span style="font-size: 0.78rem; color: var(--discord-text-muted);">CSC 423 Voice Messaging</span>
+        </div>
+      </div>
+      <div class="dialog-body">
+        <p>This application needs your permission to access your microphone before it can record voice notes.</p>
+        <div class="dialog-info-list">
+          <div class="dialog-info-item">
+            <span>🔒</span>
+            <span>Your microphone is only active while you are actively recording a voice message.</span>
+          </div>
+          <div class="dialog-info-item">
+            <span>🛑</span>
+            <span>Microphone access turns off immediately when you send or cancel.</span>
+          </div>
+          <div class="dialog-info-item">
+            <span>🌐</span>
+            <span>Your browser will display an official permission popup when you click Allow below.</span>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="discord-btn-secondary" onclick="closeMicPermissionModal()">Cancel</button>
+        <button type="button" class="discord-btn-primary" onclick="grantMicPermissionAndStart()">
+          <span>Allow Microphone</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Microphone Permission Denied Modal -->
+  <div id="micPermissionDeniedModal" class="discord-dialog-overlay">
+    <div class="discord-dialog-box">
+      <div class="dialog-header">
+        <div class="dialog-icon-badge danger">⚠️</div>
+        <div>
+          <h3>Microphone Access Denied</h3>
+          <span style="font-size: 0.78rem; color: var(--discord-text-muted);">Permission Blocked</span>
+        </div>
+      </div>
+      <div class="dialog-body">
+        <p id="micPermissionDeniedMessage">Microphone permission was denied or blocked by your browser settings.</p>
+        <div id="micPermissionHelp" class="dialog-info-list">
+          <div class="dialog-info-item">
+            <span>1️⃣</span>
+            <span>Click the padlock 🔒 or site settings icon on the left of your browser address bar.</span>
+          </div>
+          <div class="dialog-info-item">
+            <span>2️⃣</span>
+            <span>Find <strong>Microphone</strong> and change it to <strong>Allow</strong>.</span>
+          </div>
+          <div class="dialog-info-item">
+            <span>3️⃣</span>
+            <span>Try recording again after updating the browser permission.</span>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="discord-btn-secondary" onclick="closeMicPermissionDeniedModal()">Close</button>
+      </div>
     </div>
   </div>
 
@@ -414,7 +627,42 @@
           <input type="text" id="chatInput" class="composer-input" placeholder="Message #general" autocomplete="off" oninput="handleTypingNotification()" required />
           <button type="button" class="composer-btn" title="Pick GIF" onclick="toggleGifPicker()">GIF</button>
           <button type="button" class="composer-btn" title="Pick Emoji" onclick="toggleEmojiPicker()">😊</button>
+          <button type="button" id="voiceNoteBtn" class="composer-btn voice-mic-btn" title="Record Voice Note" onclick="handleVoiceNoteRequest()">🎙️</button>
         </form>
+
+        <!-- Active Voice Note Recording Dock -->
+        <div id="voiceRecordingBar" class="voice-recording-bar">
+          <div class="rec-indicator">
+            <span class="rec-pulse-dot"></span>
+            <span>REC</span>
+          </div>
+          <span id="recTimer" class="rec-timer">00:00</span>
+          <div class="rec-visualizer-container">
+            <canvas id="recWaveformCanvas" width="160" height="26" class="rec-visualizer-canvas"></canvas>
+          </div>
+          <div class="voice-bar-actions">
+            <button type="button" class="voice-chip-btn discard" title="Discard recording" onclick="cancelVoiceRecording()">✕ Cancel</button>
+            <button type="button" class="voice-chip-btn review" title="Review recording" onclick="stopAndPreviewVoiceRecording()">⏹ Review</button>
+            <button type="button" class="voice-chip-btn send" title="Send voice note" onclick="sendVoiceRecordingDirectly()">➤ Send</button>
+          </div>
+        </div>
+
+        <!-- Voice Note Preview & Review Dock -->
+        <div id="voicePreviewBar" class="voice-preview-bar">
+          <button type="button" id="previewPlayBtn" class="vn-mini-play-btn" onclick="togglePreviewAudio()">▶</button>
+          <div class="preview-waveform-col">
+            <div class="preview-meta">
+              <span style="font-weight:600;font-size:0.75rem;color:var(--discord-header);">Voice Note Preview</span>
+              <span id="previewDurationDisplay" style="font-size:0.75rem;color:var(--discord-text-muted);">0:00 / 0:00</span>
+            </div>
+            <input type="range" id="previewSlider" class="vn-slider" min="0" max="100" value="0" oninput="seekPreviewAudio(this.value)" />
+          </div>
+          <div class="voice-bar-actions">
+            <button type="button" class="voice-chip-btn discard" title="Discard voice note" onclick="cancelPreview()">🗑️ Discard</button>
+            <button type="button" class="voice-chip-btn send" title="Send voice note" onclick="sendPreviewVoiceNote()">➤ Send</button>
+          </div>
+          <audio id="previewAudioElement" style="display:none;"></audio>
+        </div>
       </div>
     </main>
 
@@ -425,6 +673,19 @@
     let myUsername = "";
     let activeTarget = "all";
     let typingTimer = null;
+    let mediaRecorder = null;
+    let microphoneRequestPending = false;
+    let recordingStream = null;
+    let recordingChunks = [];
+    let recordingStartedAt = 0;
+    let recordingDuration = 0;
+    let recordingTimer = null;
+    let recordingAction = "cancel";
+    let previewAudioUrl = null;
+    let voiceNoteBlob = null;
+    let visualizerFrame = null;
+    let visualizerContext = null;
+    let visualizerAudioContext = null;
 
     const conversations = { "all": [] };
     const unreadCounts = {};
@@ -442,6 +703,17 @@
     const gifPopover = document.getElementById("gifPopover");
     const sidebarWrapper = document.getElementById("sidebarWrapper");
     const sidebarBackdrop = document.getElementById("sidebarBackdrop");
+    const composerForm = document.getElementById("composerForm");
+    const voiceRecordingBar = document.getElementById("voiceRecordingBar");
+    const voicePreviewBar = document.getElementById("voicePreviewBar");
+    const recTimer = document.getElementById("recTimer");
+    const recWaveformCanvas = document.getElementById("recWaveformCanvas");
+    const micPermissionModal = document.getElementById("micPermissionModal");
+    const micPermissionDeniedModal = document.getElementById("micPermissionDeniedModal");
+    const previewAudioElement = document.getElementById("previewAudioElement");
+    const previewPlayBtn = document.getElementById("previewPlayBtn");
+    const previewSlider = document.getElementById("previewSlider");
+    const previewDurationDisplay = document.getElementById("previewDurationDisplay");
 
     const emojiCategories = {
       "Smileys & Emotion": [
@@ -508,6 +780,350 @@
       cell.onclick = () => sendMediaPayload("gif", url);
       gifContainer.appendChild(cell);
     });
+
+    function handleVoiceNoteRequest() {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        window.alert("Connect to the chat server before recording a voice note.");
+        return;
+      }
+      micPermissionModal.classList.add("open");
+    }
+
+    function closeMicPermissionModal() {
+      micPermissionModal.classList.remove("open");
+    }
+
+    function closeMicPermissionDeniedModal() {
+      micPermissionDeniedModal.classList.remove("open");
+    }
+
+    async function grantMicPermissionAndStart() {
+      if (microphoneRequestPending) return;
+      microphoneRequestPending = true;
+      closeMicPermissionModal();
+      const deniedMessage = document.getElementById("micPermissionDeniedMessage");
+      const permissionHelp = document.getElementById("micPermissionHelp");
+      const mediaDevices = navigator.mediaDevices;
+
+      if (!window.isSecureContext || !mediaDevices || !mediaDevices.getUserMedia || !window.MediaRecorder) {
+        deniedMessage.textContent = "Voice recording is unavailable. Use a supported browser on HTTPS (or localhost).";
+        permissionHelp.style.display = "none";
+        micPermissionDeniedModal.classList.add("open");
+        microphoneRequestPending = false;
+        return;
+      }
+
+      try {
+        const stream = await mediaDevices.getUserMedia({ audio: true });
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+          stream.getTracks().forEach(track => track.stop());
+          window.alert("The chat server disconnected. Reconnect before recording a voice note.");
+          return;
+        }
+
+        recordingStream = stream;
+        recordingChunks = [];
+        recordingAction = "cancel";
+        recordingDuration = 0;
+
+        const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+          .find(type => MediaRecorder.isTypeSupported(type));
+        mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+        mediaRecorder.addEventListener("dataavailable", event => {
+          if (event.data.size > 0) recordingChunks.push(event.data);
+        });
+        mediaRecorder.addEventListener("error", () => {
+          stopRecordingResources();
+          voiceRecordingBar.classList.remove("active");
+          composerForm.classList.remove("hidden");
+          showMicrophoneError("The browser could not record audio. Please try again.");
+        }, { once: true });
+        mediaRecorder.addEventListener("stop", finishVoiceRecording, { once: true });
+
+        composerForm.classList.add("hidden");
+        voicePreviewBar.classList.remove("active");
+        voiceRecordingBar.classList.add("active");
+        recTimer.textContent = "00:00";
+        mediaRecorder.start(250);
+        recordingStartedAt = Date.now();
+        recordingTimer = window.setInterval(updateRecordingTimer, 250);
+        startRecordingVisualizer(stream);
+      } catch (error) {
+        stopRecordingResources();
+        mediaRecorder = null;
+        voiceRecordingBar.classList.remove("active");
+        composerForm.classList.remove("hidden");
+        const isPermissionError = error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError" || error.name === "SecurityError");
+        deniedMessage.textContent = isPermissionError
+          ? "Microphone permission was denied or blocked by your browser settings."
+          : "The microphone could not be started. Check that it is connected and not being used exclusively by another app.";
+        permissionHelp.style.display = isPermissionError ? "" : "none";
+        micPermissionDeniedModal.classList.add("open");
+      } finally {
+        microphoneRequestPending = false;
+      }
+    }
+
+    function showMicrophoneError(message) {
+      document.getElementById("micPermissionDeniedMessage").textContent = message;
+      document.getElementById("micPermissionHelp").style.display = "none";
+      micPermissionDeniedModal.classList.add("open");
+    }
+
+    function updateRecordingTimer() {
+      recordingDuration = (Date.now() - recordingStartedAt) / 1000;
+      recTimer.textContent = formatDuration(recordingDuration);
+    }
+
+    function startRecordingVisualizer(stream) {
+      if (!window.AudioContext && !window.webkitAudioContext) return;
+      try {
+        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+        visualizerAudioContext = new AudioContextConstructor();
+        const analyser = visualizerAudioContext.createAnalyser();
+        analyser.fftSize = 128;
+        visualizerAudioContext.createMediaStreamSource(stream).connect(analyser);
+        visualizerContext = recWaveformCanvas.getContext("2d");
+        const samples = new Uint8Array(analyser.frequencyBinCount);
+        const draw = () => {
+          if (!visualizerContext || !voiceRecordingBar.classList.contains("active")) return;
+          analyser.getByteFrequencyData(samples);
+          const { width, height } = recWaveformCanvas;
+          visualizerContext.clearRect(0, 0, width, height);
+          visualizerContext.fillStyle = "#5865f2";
+          const barWidth = 3;
+          for (let i = 0; i < samples.length; i += 2) {
+            const barHeight = Math.max(2, (samples[i] / 255) * height);
+            visualizerContext.fillRect(i * (width / samples.length), (height - barHeight) / 2, barWidth, barHeight);
+          }
+          visualizerFrame = window.requestAnimationFrame(draw);
+        };
+        draw();
+      } catch (error) {
+        console.error("Could not start the recording visualizer:", error);
+      }
+    }
+
+    function stopRecordingResources() {
+      if (recordingTimer !== null) {
+        window.clearInterval(recordingTimer);
+        recordingTimer = null;
+      }
+      if (visualizerFrame !== null) {
+        window.cancelAnimationFrame(visualizerFrame);
+        visualizerFrame = null;
+      }
+      if (visualizerContext) {
+        visualizerContext.clearRect(0, 0, recWaveformCanvas.width, recWaveformCanvas.height);
+        visualizerContext = null;
+      }
+      if (visualizerAudioContext) {
+        visualizerAudioContext.close().catch(error => console.error("Could not close the audio visualizer:", error));
+        visualizerAudioContext = null;
+      }
+      if (recordingStream) {
+        recordingStream.getTracks().forEach(track => track.stop());
+        recordingStream = null;
+      }
+    }
+
+    function stopAndPreviewVoiceRecording() {
+      stopVoiceRecording("preview");
+    }
+
+    function sendVoiceRecordingDirectly() {
+      stopVoiceRecording("send");
+    }
+
+    function cancelVoiceRecording() {
+      stopVoiceRecording("cancel");
+    }
+
+    function stopVoiceRecording(action) {
+      if (!mediaRecorder || mediaRecorder.state !== "recording") return;
+      recordingAction = action;
+      recordingDuration = Math.max(0, (Date.now() - recordingStartedAt) / 1000);
+      mediaRecorder.stop();
+      stopRecordingResources();
+    }
+
+    function finishVoiceRecording() {
+      stopRecordingResources();
+      voiceRecordingBar.classList.remove("active");
+      mediaRecorder = null;
+      if (recordingAction === "cancel") {
+        recordingChunks = [];
+        composerForm.classList.remove("hidden");
+        return;
+      }
+
+      const mimeType = recordingChunks.find(chunk => chunk.type)?.type || "audio/webm";
+      voiceNoteBlob = new Blob(recordingChunks, { type: mimeType });
+      recordingChunks = [];
+      if (!voiceNoteBlob.size) {
+        voiceNoteBlob = null;
+        composerForm.classList.remove("hidden");
+        showMicrophoneError("No audio was captured. Check your microphone and try again.");
+        return;
+      }
+
+      if (recordingAction === "preview") {
+        openVoicePreview();
+      } else {
+        sendVoiceNote(voiceNoteBlob, recordingDuration);
+      }
+    }
+
+    function openVoicePreview() {
+      composerForm.classList.add("hidden");
+      if (previewAudioUrl) URL.revokeObjectURL(previewAudioUrl);
+      previewAudioUrl = URL.createObjectURL(voiceNoteBlob);
+      previewAudioElement.src = previewAudioUrl;
+      previewAudioElement.currentTime = 0;
+      previewSlider.value = "0";
+      previewDurationDisplay.textContent = `0:00 / ${formatDuration(recordingDuration)}`;
+      previewPlayBtn.textContent = "▶";
+      voicePreviewBar.classList.add("active");
+      previewAudioElement.onloadedmetadata = updatePreviewAudioProgress;
+      previewAudioElement.ontimeupdate = updatePreviewAudioProgress;
+      previewAudioElement.onended = () => { previewPlayBtn.textContent = "▶"; };
+    }
+
+    function togglePreviewAudio() {
+      if (previewAudioElement.paused) {
+        previewAudioElement.play().then(() => { previewPlayBtn.textContent = "⏸"; })
+          .catch(error => showPlaybackError(error));
+      } else {
+        previewAudioElement.pause();
+        previewPlayBtn.textContent = "▶";
+      }
+    }
+
+    function seekPreviewAudio(value) {
+      if (Number.isFinite(previewAudioElement.duration)) {
+        previewAudioElement.currentTime = (Number(value) / 100) * previewAudioElement.duration;
+      }
+    }
+
+    function updatePreviewAudioProgress() {
+      const duration = Number.isFinite(previewAudioElement.duration) ? previewAudioElement.duration : recordingDuration;
+      const currentTime = previewAudioElement.currentTime || 0;
+      previewSlider.value = duration ? String((currentTime / duration) * 100) : "0";
+      previewDurationDisplay.textContent = `${formatDuration(currentTime)} / ${formatDuration(duration)}`;
+    }
+
+    function cancelPreview() {
+      previewAudioElement.pause();
+      previewAudioElement.removeAttribute("src");
+      previewAudioElement.load();
+      if (previewAudioUrl) URL.revokeObjectURL(previewAudioUrl);
+      previewAudioUrl = null;
+      voiceNoteBlob = null;
+      voicePreviewBar.classList.remove("active");
+      composerForm.classList.remove("hidden");
+    }
+
+    function sendPreviewVoiceNote() {
+      if (!voiceNoteBlob) return;
+      const blob = voiceNoteBlob;
+      cancelPreview();
+      composerForm.classList.add("hidden");
+      sendVoiceNote(blob, recordingDuration);
+    }
+
+    function sendVoiceNote(blob, duration) {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        composerForm.classList.remove("hidden");
+        showMicrophoneError("The chat server disconnected. Your voice note was not sent.");
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.addEventListener("load", () => {
+        if (typeof reader.result !== "string" || !socket || socket.readyState !== WebSocket.OPEN) {
+          showMicrophoneError("The voice note could not be sent because the chat server disconnected.");
+          composerForm.classList.remove("hidden");
+          return;
+        }
+        try {
+          socket.send(JSON.stringify({
+            type: "message",
+            target: activeTarget,
+            kind: "audio",
+            content: reader.result,
+            duration: Math.round(duration)
+          }));
+          voiceNoteBlob = null;
+          composerForm.classList.remove("hidden");
+        } catch (error) {
+          console.error("Could not send the voice note:", error);
+          composerForm.classList.remove("hidden");
+          showMicrophoneError("The voice note could not be sent. It may be too large; please record a shorter note.");
+        }
+      });
+      reader.addEventListener("error", () => {
+        composerForm.classList.remove("hidden");
+        showMicrophoneError("The voice note could not be prepared for sending. Please try again.");
+      }, { once: true });
+      reader.readAsDataURL(blob);
+    }
+
+    function formatDuration(seconds) {
+      const totalSeconds = Math.max(0, Math.floor(Number(seconds) || 0));
+      const minutes = Math.floor(totalSeconds / 60);
+      const remainder = totalSeconds % 60;
+      return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+    }
+
+    function togglePlayVoiceNote(cardId) {
+      const audio = document.getElementById(`${cardId}-audio`);
+      const card = document.getElementById(cardId);
+      if (!audio || !card) return;
+      const button = card.querySelector(".vn-play-btn");
+      const playIcon = button.querySelector(".vn-play-icon");
+      const pauseIcon = button.querySelector(".vn-pause-icon");
+      if (audio.paused) {
+        audio.play().catch(error => showPlaybackError(error));
+      } else {
+        audio.pause();
+      }
+      audio.onplay = () => { playIcon.style.display = "none"; pauseIcon.style.display = ""; };
+      audio.onpause = () => { playIcon.style.display = ""; pauseIcon.style.display = "none"; };
+      audio.onended = () => { playIcon.style.display = ""; pauseIcon.style.display = "none"; };
+      audio.ontimeupdate = () => updateVoiceNoteProgress(cardId);
+      audio.onloadedmetadata = () => updateVoiceNoteProgress(cardId);
+    }
+
+    function seekVoiceNote(cardId, value) {
+      const audio = document.getElementById(`${cardId}-audio`);
+      if (audio && Number.isFinite(audio.duration)) {
+        audio.currentTime = (Number(value) / 100) * audio.duration;
+      }
+    }
+
+    function updateVoiceNoteProgress(cardId) {
+      const audio = document.getElementById(`${cardId}-audio`);
+      const slider = document.getElementById(`${cardId}-slider`);
+      const durationLabel = document.getElementById(`${cardId}-duration`);
+      if (!audio || !slider || !durationLabel) return;
+      const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
+      slider.value = duration ? String((audio.currentTime / duration) * 100) : "0";
+      durationLabel.textContent = `${formatDuration(audio.currentTime)} / ${formatDuration(duration)}`;
+    }
+
+    function togglePlaybackSpeed(cardId, button) {
+      const audio = document.getElementById(`${cardId}-audio`);
+      if (!audio) return;
+      const speeds = [1, 1.5, 2];
+      const nextIndex = (speeds.indexOf(audio.playbackRate) + 1) % speeds.length;
+      audio.playbackRate = speeds[nextIndex];
+      button.textContent = `${speeds[nextIndex].toFixed(1)}x`;
+    }
+
+    function showPlaybackError(error) {
+      console.error("Voice note playback failed:", error);
+      showMicrophoneError("This voice note could not be played by your browser.");
+    }
 
     function toggleMobileSidebar(force) {
       const isOpen = typeof force === "boolean" ? force : !sidebarWrapper.classList.contains("open");
@@ -694,22 +1310,56 @@
         row.className = "msg-group";
 
         let body = "";
+        let audioSource = "";
+        const sender = String(payload.sender || "Unknown");
         if (payload.kind === "gif") {
           body = `<div class="msg-gif-wrap"><img src="${payload.content}" alt="Shared GIF"/></div>`;
+        } else if (payload.kind === "audio") {
+          const content = String(payload.content || "");
+          const validAudioDataUrl = /^data:audio\/[a-z0-9.+-]+(?:;[^,]*)?;base64,[a-z0-9+/=]+$/i.test(content);
+          if (!validAudioDataUrl) {
+            body = `<div class="msg-text">Unsupported voice note.</div>`;
+          } else {
+            audioSource = content;
+            const cardId = "vn_" + Math.random().toString(36).substr(2, 9);
+            const dur = Number(payload.duration) || 0;
+            const formattedDur = dur ? formatDuration(dur) : "--:--";
+
+            body = `
+              <div class="voice-note-card" id="${cardId}">
+                <button class="vn-play-btn" onclick="togglePlayVoiceNote('${cardId}')" title="Play Voice Note">
+                  <svg class="vn-play-icon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                  <svg class="vn-pause-icon" viewBox="0 0 24 24" style="display:none;"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                </button>
+                <div class="vn-content-col">
+                  <div class="vn-meta-row">
+                    <span class="vn-label">🎙️ Voice Note</span>
+                    <span class="vn-duration" id="${cardId}-duration">0:00 / ${formattedDur}</span>
+                  </div>
+                  <div class="vn-track-wrap">
+                    <input type="range" class="vn-slider" id="${cardId}-slider" min="0" max="100" value="0" oninput="seekVoiceNote('${cardId}', this.value)" />
+                  </div>
+                </div>
+                <button class="vn-speed-btn" onclick="togglePlaybackSpeed('${cardId}', this)" title="Change speed">1.0x</button>
+                <audio id="${cardId}-audio" preload="metadata"></audio>
+              </div>
+            `;
+          }
         } else {
           body = `<div class="msg-text">${escapeHtml(payload.content)}</div>`;
         }
 
         row.innerHTML = `
-          <div class="msg-avatar">${payload.sender.substring(0, 2).toUpperCase()}</div>
+          <div class="msg-avatar">${escapeHtml(sender.substring(0, 2).toUpperCase())}</div>
           <div class="msg-content-col">
             <div class="msg-meta">
-              <span class="author-name">${escapeHtml(payload.sender)}</span>
+              <span class="author-name">${escapeHtml(sender)}</span>
               <span class="timestamp">${time}</span>
             </div>
             ${body}
           </div>
         `;
+        if (audioSource) row.querySelector("audio").src = audioSource;
         chatFeed.appendChild(row);
       }
 
