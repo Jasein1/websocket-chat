@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 from typing import Dict, List, Optional, Any
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -7,13 +8,11 @@ from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 from starlette.responses import Response
 from udp_test_api import router as udp_test_router
-from udp_chat_api import router as udp_chat_api_router
 
 
 app: FastAPI = FastAPI()
 templates: Jinja2Templates = Jinja2Templates(directory="templates")
 app.include_router(udp_test_router)
-app.include_router(udp_chat_api_router)
 
 
 class ChatRoomManager:
@@ -75,7 +74,20 @@ manager: ChatRoomManager = ChatRoomManager()
 
 @app.get("/", response_class=HTMLResponse)
 async def get(request: Request) -> Response:
-    return templates.TemplateResponse(request=request, name="index.html")
+    rtc_ice_servers = [{"urls": "stun:stun.l.google.com:19302"}]
+    configured_ice_servers = os.environ.get("RTC_ICE_SERVERS", "").strip()
+    if configured_ice_servers:
+        parsed_ice_servers = json.loads(configured_ice_servers)
+        if not isinstance(parsed_ice_servers, list) or not all(
+            isinstance(server, dict) for server in parsed_ice_servers
+        ):
+            raise ValueError("RTC_ICE_SERVERS must be a JSON array of ICE server objects")
+        rtc_ice_servers.extend(parsed_ice_servers)
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"rtc_ice_servers": rtc_ice_servers},
+    )
 
 
 @app.websocket("/ws/{username}")
@@ -97,7 +109,50 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
 
             event_type: Optional[str] = data.get("type")
 
-            if event_type == "typing":
+            if event_type == "webrtc-signal":
+                target: str = str(data.get("target", ""))
+                signal = data.get("signal")
+                description = signal.get("description") if isinstance(signal, dict) else None
+                candidate = signal.get("candidate") if isinstance(signal, dict) else None
+                valid_signal = (
+                    isinstance(signal, dict)
+                    and (
+                        signal.get("bye") is True
+                        or signal.get("hangup") is True
+                        or (
+                            isinstance(description, dict)
+                            and description.get("type") in {"offer", "answer"}
+                            and isinstance(description.get("sdp"), str)
+                        )
+                        or (
+                            isinstance(candidate, dict)
+                            and isinstance(candidate.get("candidate"), str)
+                        )
+                    )
+                )
+                if (
+                    not target
+                    or not valid_signal
+                    or len(json.dumps(signal)) > 65536
+                ):
+                    await manager.send_personal_message(
+                        {"type": "webrtc-error", "error": "Invalid WebRTC signaling message"},
+                        websocket,
+                    )
+                    continue
+                target_ws = manager.get_socket_by_username(target)
+                if target_ws is None:
+                    await manager.send_personal_message(
+                        {"type": "webrtc-error", "error": f"{target} is not connected"},
+                        websocket,
+                    )
+                    continue
+                await manager.send_personal_message(
+                    {"type": "webrtc-signal", "sender": username, "signal": signal},
+                    target_ws,
+                )
+
+            elif event_type == "typing":
                 target: str = str(data.get("target", "all"))
                 typing_payload: Dict[str, Any] = {
                     "type": "typing",

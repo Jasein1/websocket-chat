@@ -613,7 +613,8 @@
         </div>
         <div class="transport-controls" aria-label="Chat transport">
           <button type="button" id="tcpTransportButton" class="transport-btn active" onclick="switchProtocol('tcp')" disabled>TCP</button>
-          <button type="button" id="udpTransportButton" class="transport-btn" onclick="switchProtocol('udp')" disabled>UDP</button>
+          <button type="button" id="webrtcTransportButton" class="transport-btn" onclick="switchProtocol('webrtc')" disabled>WebRTC</button>
+          <button type="button" id="voiceCallButton" class="transport-btn" onclick="toggleVoiceCall()" disabled>Voice call</button>
           <div id="socketBadge" class="socket-status-pill offline">
             <span id="socketStatusText">Disconnected</span>
           </div>
@@ -621,6 +622,7 @@
       </header>
 
       <section id="chatFeed" class="chat-feed"></section>
+      <audio id="webrtcRemoteAudio" autoplay style="display:none;"></audio>
 
       <div id="typingBar" class="typing-status-row"></div>
 
@@ -692,9 +694,10 @@
     let socket = null;
     let myUsername = "";
     let currentProtocol = "tcp";
-    let udpPollTimer = null;
     let udpBenchTimer = null;
-    let udpPollInProgress = false;
+    let rtcPeers = new Map();
+    let localCallStream = null;
+    let activeCallTarget = null;
     let activeTarget = "all";
     let typingTimer = null;
     let mediaRecorder = null;
@@ -713,6 +716,8 @@
 
     const conversations = { "all": [] };
     const unreadCounts = {};
+    const rtcIceServers = {{ rtc_ice_servers | tojson }};
+    const webrtcRemoteAudio = document.getElementById("webrtcRemoteAudio");
 
     const chatFeed = document.getElementById("chatFeed");
     const userListEl = document.getElementById("userList");
@@ -724,7 +729,8 @@
     const socketBadge = document.getElementById("socketBadge");
     const socketStatusText = document.getElementById("socketStatusText");
     const tcpTransportButton = document.getElementById("tcpTransportButton");
-    const udpTransportButton = document.getElementById("udpTransportButton");
+    const webrtcTransportButton = document.getElementById("webrtcTransportButton");
+    const voiceCallButton = document.getElementById("voiceCallButton");
     const emojiPopover = document.getElementById("emojiPopover");
     const gifPopover = document.getElementById("gifPopover");
     const sidebarWrapper = document.getElementById("sidebarWrapper");
@@ -808,8 +814,8 @@
     });
 
     function handleVoiceNoteRequest() {
-      if (currentProtocol === "udp") {
-        window.alert("Voice notes are available only in TCP mode.");
+      if (currentProtocol !== "tcp") {
+        window.alert("Recorded voice notes are available only in TCP mode. Use Voice call for live WebRTC audio.");
         return;
       }
       if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1177,12 +1183,23 @@
     }
 
     function handleTypingNotification() {
-      if (currentProtocol !== "tcp") return;
+      if (currentProtocol === "webrtc") {
+        const peer = rtcPeers.get(activeTarget);
+        if (peer && peer.channel && peer.channel.readyState === "open") {
+          peer.channel.send(JSON.stringify({ type: "typing", sender: myUsername }));
+        }
+        return;
+      }
       if (!socket || socket.readyState !== WebSocket.OPEN) return;
       socket.send(JSON.stringify({ type: "typing", target: activeTarget }));
     }
 
     function switchTarget(id, titleText, isDM = false) {
+      if (localCallStream && id !== activeCallTarget) endVoiceCall();
+      if (id === "all" && currentProtocol === "webrtc") {
+        currentProtocol = "tcp";
+        typingBar.textContent = "WebRTC is direct-message only. Switched back to TCP for #general.";
+      }
       activeTarget = id;
       activeTargetTitle.textContent = titleText;
       topbarPrefix.textContent = isDM ? "@" : "#";
@@ -1201,6 +1218,10 @@
       if (!conversations[activeTarget]) conversations[activeTarget] = [];
       conversations[activeTarget].forEach(msg => appendMessageToFeed(msg));
       typingBar.textContent = "";
+      updateProtocolControls();
+      if (currentProtocol === "webrtc" && id !== "all") {
+        startWebRtcPeer(id);
+      }
 
       // On mobile, close drawer automatically when a channel is chosen
       toggleMobileSidebar(false);
@@ -1208,10 +1229,18 @@
 
     function updateProtocolControls() {
       tcpTransportButton.classList.toggle("active", currentProtocol === "tcp");
-      udpTransportButton.classList.toggle("active", currentProtocol === "udp");
-      if (currentProtocol === "udp") {
+      webrtcTransportButton.classList.toggle("active", currentProtocol === "webrtc");
+      const peer = activeTarget === "all" ? null : rtcPeers.get(activeTarget);
+      voiceCallButton.textContent = localCallStream
+        ? (activeCallTarget === activeTarget ? "Hang up" : `On call with ${activeCallTarget}`)
+        : "Voice call";
+      voiceCallButton.disabled = currentProtocol !== "webrtc" || activeTarget === "all" ||
+        Boolean(localCallStream && activeCallTarget !== activeTarget);
+      if (currentProtocol === "webrtc") {
         socketBadge.className = "socket-status-pill";
-        socketStatusText.textContent = "UDP Agent";
+        socketStatusText.textContent = peer && peer.pc.connectionState === "connected"
+          ? "WebRTC connected"
+          : "WebRTC connecting";
       } else if (socket && socket.readyState === WebSocket.OPEN) {
         socketBadge.className = "socket-status-pill";
         socketStatusText.textContent = "TCP WebSocket";
@@ -1222,64 +1251,24 @@
     }
 
     async function switchProtocol(protocol) {
-      if (!myUsername || !["tcp", "udp"].includes(protocol)) return;
+      if (!myUsername || !["tcp", "webrtc"].includes(protocol)) return;
       if (protocol === currentProtocol) return;
 
-      if (protocol === "udp") {
-        try {
-          const statusUrl = `/api/udp-chat/status?username=${encodeURIComponent(myUsername)}`;
-          const initialResponse = await fetch(statusUrl);
-          const initialState = await initialResponse.json();
-          if (!initialResponse.ok) throw new Error(initialState.detail || "Could not check UDP agent status");
-          if (!initialState.host) {
-            typingBar.textContent = "The cloud UDP target is not configured (UDP_TEST_TARGET_HOST).";
-            return;
-          }
-          const authResponse = await fetch(
-            `/api/udp-chat/agent/command?username=${encodeURIComponent(myUsername)}&action=auth`,
-            { method: "POST" }
-          );
-          if (!authResponse.ok) throw new Error("Could not request UDP agent authentication");
-
-          let online = initialState.online;
-          for (let attempt = 0; !online && attempt < 20; attempt++) {
-            await new Promise(resolve => window.setTimeout(resolve, 400));
-            const response = await fetch(statusUrl);
-            const state = await response.json();
-            if (!response.ok) throw new Error(state.detail || "Could not check UDP agent status");
-            online = state.online;
-          }
-          if (!online) {
-            await fetch(
-              `/api/udp-chat/agent/command?username=${encodeURIComponent(myUsername)}&action=quit`,
-              { method: "POST" }
-            );
-            typingBar.textContent =
-              `Start the local UDP agent first: python udp_sender_receiver.py chat-agent ` +
-              `--server-url "${window.location.origin}" --host "${initialState.host}" ` +
-              `--username "${myUsername}"`;
-            return;
-          }
-          currentProtocol = "udp";
-          udpPollTimer = window.setInterval(pollUdpMessages, 400);
-          typingBar.textContent = "UDP chat active. Use /switch tcp to return to TCP.";
-        } catch (error) {
-          typingBar.textContent = `Could not switch to UDP: ${error.message}`;
+      if (protocol === "webrtc") {
+        if (activeTarget === "all") {
+          typingBar.textContent = "Select a connected user in Direct Messages to use WebRTC chat.";
           return;
         }
+        if (!window.RTCPeerConnection || !socket || socket.readyState !== WebSocket.OPEN) {
+          typingBar.textContent = "WebRTC is unavailable or the signaling connection is offline.";
+          return;
+        }
+        currentProtocol = "webrtc";
+        startWebRtcPeer(activeTarget);
+        typingBar.textContent =
+          "WebRTC peer chat is encrypted. If ICE fails on this network, configure a TURN server.";
       } else {
-        if (udpPollTimer !== null) {
-          window.clearInterval(udpPollTimer);
-          udpPollTimer = null;
-        }
-        try {
-          await fetch(
-            `/api/udp-chat/agent/command?username=${encodeURIComponent(myUsername)}&action=quit`,
-            { method: "POST" }
-          );
-        } catch (error) {
-          console.error("Could not notify the UDP agent to leave:", error);
-        }
+        if (localCallStream) await endVoiceCall();
         currentProtocol = "tcp";
         typingBar.textContent = "TCP chat active.";
       }
@@ -1287,29 +1276,240 @@
       chatInput.placeholder = `Message ${activeTarget === "all" ? "#general" : "@" + activeTargetTitle.textContent}`;
     }
 
-    async function pollUdpMessages() {
-      if (currentProtocol !== "udp" || udpPollInProgress || !myUsername) return;
-      udpPollInProgress = true;
-      try {
-        const response = await fetch(`/api/udp-chat/messages?username=${encodeURIComponent(myUsername)}`);
-        const payload = await response.json();
-        if (!response.ok) throw new Error(payload.detail || "UDP message poll failed");
-        for (const message of payload.messages || []) {
-          const storageKey = message.target === "all" ? "all" :
-            (message.sender === myUsername ? message.target : message.sender);
-          if (!conversations[storageKey]) conversations[storageKey] = [];
-          conversations[storageKey].push(message);
-          if (storageKey === activeTarget) appendMessageToFeed(message);
-          else {
-            unreadCounts[storageKey] = (unreadCounts[storageKey] || 0) + 1;
-            updateUserListUI();
+    function sendWebRtcSignal(target, signal) {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        typingBar.textContent = "WebRTC signaling is disconnected.";
+        return;
+      }
+      socket.send(JSON.stringify({ type: "webrtc-signal", target, signal }));
+    }
+
+    function getWebRtcPeer(username) {
+      let peer = rtcPeers.get(username);
+      if (peer) return peer;
+
+      const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
+      peer = {
+        pc,
+        channel: null,
+        candidates: [],
+        makingOffer: false,
+        ignoreOffer: false,
+        settingRemoteAnswer: false,
+        polite: myUsername.localeCompare(username) > 0
+      };
+      rtcPeers.set(username, peer);
+
+      pc.onicecandidate = event => {
+        if (event.candidate) sendWebRtcSignal(username, { candidate: event.candidate.toJSON() });
+      };
+      pc.ondatachannel = event => attachWebRtcDataChannel(username, peer, event.channel);
+      pc.ontrack = event => {
+        webrtcRemoteAudio.srcObject = event.streams[0];
+        webrtcRemoteAudio.play().catch(() => {
+          typingBar.textContent = `Incoming audio from ${username}. Interact with the page to enable playback.`;
+        });
+        typingBar.textContent = `Voice audio connected with ${username}. Click Voice call to enable your microphone.`;
+      };
+      pc.onnegotiationneeded = async () => {
+        try {
+          peer.makingOffer = true;
+          await pc.setLocalDescription();
+          sendWebRtcSignal(username, { description: pc.localDescription });
+        } catch (error) {
+          typingBar.textContent = `WebRTC negotiation failed: ${error.message}`;
+        } finally {
+          peer.makingOffer = false;
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (activeTarget === username) updateProtocolControls();
+        if (pc.connectionState === "failed") {
+          typingBar.textContent =
+            `WebRTC could not connect to ${username}. This network may require a TURN relay.`;
+        }
+      };
+      return peer;
+    }
+
+    function attachWebRtcDataChannel(username, peer, channel) {
+      peer.channel = channel;
+      channel.onopen = () => {
+        if (activeTarget === username) {
+          typingBar.textContent = `Encrypted WebRTC chat connected to ${username}.`;
+        }
+      };
+      channel.onclose = () => {
+        if (activeTarget === username && currentProtocol === "webrtc") {
+          typingBar.textContent = `WebRTC chat with ${username} disconnected.`;
+        }
+      };
+      channel.onmessage = event => {
+        let payload;
+        try {
+          payload = JSON.parse(event.data);
+        } catch (error) {
+          console.error("Discarding invalid WebRTC chat payload:", error);
+          return;
+        }
+        if (payload.type === "typing") {
+          if (activeTarget === username) {
+            typingBar.textContent = `${username} is typing...`;
+            clearTimeout(typingTimer);
+            typingTimer = setTimeout(() => { typingBar.textContent = ""; }, 2200);
           }
+          return;
+        }
+        if (payload.type !== "message" || typeof payload.content !== "string") return;
+        const message = {
+          type: "message",
+          sender: username,
+          target: myUsername,
+          kind: "text",
+          content: payload.content
+        };
+        if (!conversations[username]) conversations[username] = [];
+        conversations[username].push(message);
+        if (activeTarget === username) {
+          appendMessageToFeed(message);
+        } else {
+          unreadCounts[username] = (unreadCounts[username] || 0) + 1;
+          updateUserListUI();
+        }
+      };
+    }
+
+    function startWebRtcPeer(username) {
+      if (!username || username === "all" || !socket || socket.readyState !== WebSocket.OPEN) return;
+      const peer = getWebRtcPeer(username);
+      if (myUsername.localeCompare(username) < 0 && !peer.channel) {
+        attachWebRtcDataChannel(username, peer, peer.pc.createDataChannel("chat"));
+      }
+    }
+
+    async function handleWebRtcSignal(username, signal) {
+      if (signal.hangup) {
+        stopLocalCallForPeer(username, false);
+        webrtcRemoteAudio.srcObject = null;
+        if (activeTarget === username) typingBar.textContent = `${username} ended the voice call.`;
+        return;
+      }
+      if (signal.bye) {
+        closeWebRtcPeer(username);
+        if (activeTarget === username) typingBar.textContent = `${username} ended the WebRTC connection.`;
+        return;
+      }
+      const peer = getWebRtcPeer(username);
+      const pc = peer.pc;
+      if (signal.candidate) {
+        if (pc.remoteDescription) {
+          try {
+            await pc.addIceCandidate(signal.candidate);
+          } catch (error) {
+            if (!peer.ignoreOffer) typingBar.textContent = `WebRTC ICE candidate failed: ${error.message}`;
+          }
+        } else {
+          peer.candidates.push(signal.candidate);
+        }
+        return;
+      }
+      if (!signal.description) return;
+
+      const description = signal.description;
+      if (description.type === "offer" && typeof description.sdp === "string" &&
+          description.sdp.includes("m=audio") &&
+          activeCallTarget !== username &&
+          !window.confirm(`Incoming WebRTC voice call from ${username}. Accept?`)) {
+        sendWebRtcSignal(username, { bye: true });
+        closeWebRtcPeer(username);
+        return;
+      }
+      const readyForOffer = !peer.makingOffer &&
+        (pc.signalingState === "stable" || peer.settingRemoteAnswer);
+      const offerCollision = description.type === "offer" && !readyForOffer;
+      peer.ignoreOffer = !peer.polite && offerCollision;
+      if (peer.ignoreOffer) return;
+
+      try {
+        peer.settingRemoteAnswer = description.type === "answer";
+        await pc.setRemoteDescription(description);
+        peer.settingRemoteAnswer = false;
+        while (peer.candidates.length) {
+          await pc.addIceCandidate(peer.candidates.shift());
+        }
+        if (description.type === "offer") {
+          await pc.setLocalDescription();
+          sendWebRtcSignal(username, { description: pc.localDescription });
         }
       } catch (error) {
-        typingBar.textContent = `UDP receive error: ${error.message}`;
-      } finally {
-        udpPollInProgress = false;
+        peer.settingRemoteAnswer = false;
+        typingBar.textContent = `WebRTC signaling failed: ${error.message}`;
       }
+    }
+
+    async function toggleVoiceCall() {
+      if (localCallStream) {
+        await endVoiceCall();
+        return;
+      }
+      if (currentProtocol !== "webrtc" || activeTarget === "all") return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        typingBar.textContent = "Voice calls require microphone permission in a secure HTTPS page.";
+        return;
+      }
+      try {
+        localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeCallTarget = activeTarget;
+        const peer = getWebRtcPeer(activeCallTarget);
+        localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
+        voiceCallButton.textContent = "Hang up";
+        typingBar.textContent = `Calling ${activeTarget} over WebRTC…`;
+      } catch (error) {
+        if (localCallStream) localCallStream.getTracks().forEach(track => track.stop());
+        localCallStream = null;
+        activeCallTarget = null;
+        updateProtocolControls();
+        typingBar.textContent = `Could not start voice call: ${error.message}`;
+      }
+    }
+
+    async function endVoiceCall() {
+      const target = activeCallTarget;
+      if (target) stopLocalCallForPeer(target, true);
+      updateProtocolControls();
+      typingBar.textContent = "Voice call ended.";
+    }
+
+    function stopLocalCallForPeer(username, notify) {
+      if (activeCallTarget !== username) return;
+      const peer = rtcPeers.get(username);
+      if (peer && localCallStream) {
+        for (const track of localCallStream.getTracks()) {
+          const sender = peer.pc.getSenders().find(item => item.track === track);
+          if (sender) peer.pc.removeTrack(sender);
+        }
+        if (notify) sendWebRtcSignal(username, { hangup: true });
+      }
+      if (localCallStream) {
+        localCallStream.getTracks().forEach(track => track.stop());
+        localCallStream = null;
+      }
+      activeCallTarget = null;
+    }
+
+    function closeWebRtcPeer(username) {
+      const peer = rtcPeers.get(username);
+      if (!peer) return;
+      peer.pc.ontrack = null;
+      peer.pc.close();
+      rtcPeers.delete(username);
+      if (activeCallTarget === username && localCallStream) {
+        localCallStream.getTracks().forEach(track => track.stop());
+        localCallStream = null;
+        activeCallTarget = null;
+      }
+      webrtcRemoteAudio.srcObject = null;
+      updateProtocolControls();
     }
 
     async function startUdpBenchmark() {
@@ -1375,11 +1575,12 @@
 
       socket.onopen = () => {
         tcpTransportButton.disabled = false;
-        udpTransportButton.disabled = false;
+        webrtcTransportButton.disabled = false;
         updateProtocolControls();
       };
 
       socket.onclose = () => {
+        rtcPeers.forEach((peer, username) => closeWebRtcPeer(username));
         updateProtocolControls();
       };
 
@@ -1391,11 +1592,22 @@
           payload = { type: "message", target: "all", sender: "Unknown", content: event.data, kind: "text" };
         }
 
-        if (currentProtocol === "udp" && payload.type === "message") return;
+        if (payload.type === "webrtc-signal") {
+          handleWebRtcSignal(payload.sender, payload.signal || {});
+          return;
+        }
+        if (payload.type === "webrtc-error") {
+          typingBar.textContent = payload.error || "WebRTC signaling error.";
+          return;
+        }
 
         if (payload.type === "userlist") {
           window.lastKnownUsers = payload.users || [];
           updateUserListUI();
+          if (currentProtocol === "webrtc" && activeTarget !== "all" &&
+              window.lastKnownUsers.includes(activeTarget)) {
+            startWebRtcPeer(activeTarget);
+          }
           return;
         }
 
@@ -1466,8 +1678,8 @@
         const action = command[1].toLowerCase();
         if (action === "switch") {
           const protocol = (command[2] || "").toLowerCase();
-          if (!["tcp", "udp"].includes(protocol)) {
-            typingBar.textContent = "Usage: /switch tcp | /switch udp";
+          if (!["tcp", "webrtc"].includes(protocol)) {
+            typingBar.textContent = "Usage: /switch tcp | /switch webrtc";
             return;
           }
           switchProtocol(protocol);
@@ -1477,22 +1689,23 @@
         return;
       }
 
-      if (currentProtocol === "udp") {
-        fetch("/api/udp-chat/send", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            username: myUsername,
-            target: activeTarget,
-            content: text
-          })
-        }).then(async response => {
-          const payload = await response.json();
-          if (!response.ok) throw new Error(payload.detail || "UDP message could not be queued");
-          typingBar.textContent = "UDP message sent.";
-        }).catch(error => {
-          typingBar.textContent = `UDP send error: ${error.message}`;
-        });
+      if (currentProtocol === "webrtc") {
+        const peer = rtcPeers.get(activeTarget);
+        if (!peer || !peer.channel || peer.channel.readyState !== "open") {
+          typingBar.textContent = "WebRTC peer channel is not connected yet. Both users must select WebRTC.";
+          return;
+        }
+        const message = {
+          type: "message",
+          sender: myUsername,
+          target: activeTarget,
+          kind: "text",
+          content: text
+        };
+        peer.channel.send(JSON.stringify(message));
+        if (!conversations[activeTarget]) conversations[activeTarget] = [];
+        conversations[activeTarget].push(message);
+        appendMessageToFeed(message);
         chatInput.value = "";
         return;
       }
@@ -1508,8 +1721,8 @@
     }
 
     function sendMediaPayload(kind, url) {
-      if (currentProtocol === "udp") {
-        window.alert("GIFs and voice notes are available only in TCP mode.");
+      if (currentProtocol !== "tcp") {
+        window.alert("GIFs and recorded voice notes are available only in TCP mode.");
         return;
       }
       if (!socket || socket.readyState !== WebSocket.OPEN) return;

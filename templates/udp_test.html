@@ -28,12 +28,12 @@
 <body>
   <main>
     <p><a href="/">← Back to chat</a></p>
-    <h1>UDP Internet Benchmark</h1>
+    <h1>Raw UDP Internet Benchmark</h1>
     <p class="muted">
       The browser cannot send raw UDP. This page queues a bounded test for the
-      Python agent running on your local machine; the agent sends JSON UDP
-      packets to the configured cloud receiver and reports progress here over
-      HTTPS.
+      Python agent running on your local machine; it sends JSON UDP packets
+      directly to the configured UDP-capable receiver and reports progress here
+      over HTTPS.
     </p>
 
     <section class="card">
@@ -69,11 +69,12 @@
 
     <section class="card">
       <h2>Start the local agent</h2>
-      <p>On your local computer, with <code>udp_sender_receiver.py</code> available, start the same agent used by UDP chat:</p>
+      <p>On your local computer, with <code>udp_sender_receiver.py</code> available, start the benchmark agent:</p>
       <pre><code id="agentCommand"></code></pre>
       <p class="muted">
-        Set <code>UDP_CHAT_AGENT_TOKEN</code> locally to the same secret configured
-        on the web service. Keep the receiver's UDP port open. Stop the agent with
+        Set <code>UDP_TEST_AGENT_TOKEN</code> locally to the agent token configured
+        on the web service. The target must be a UDP-capable host, not Render.
+        Stop the agent with
         Ctrl+C when finished.
       </p>
     </section>
@@ -81,7 +82,7 @@
   <script>
     const targetHost = {{ target_host | tojson }};
     const targetPort = {{ target_port | tojson }};
-    const command = `python udp_sender_receiver.py chat-agent --server-url "${window.location.origin}" --host "${targetHost}" --username "YOUR_USERNAME" --port ${targetPort}`;
+    const command = `python udp_sender_receiver.py agent --server-url "${window.location.origin}" --host "${targetHost}" --port ${targetPort}`;
     document.getElementById("agentCommand").textContent = command;
 
     const button = document.getElementById("startButton");

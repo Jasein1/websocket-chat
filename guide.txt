@@ -1,91 +1,66 @@
-UDP chat and benchmark setup
-============================
+WebRTC and UDP benchmark
+========================
 
-The existing browser chat remains on its original FastAPI WebSocket (TCP)
-implementation. Render web services do not expose public UDP ports, so the UDP
-listener must run on a separate host that supports inbound UDP (for example, a
-small VPS with a public IP). Render continues to serve the web app, HTTPS
-control API, and WebSocket chat; the separate UDP host handles UDP chat and
-benchmark datagrams.
+Render continues to host the existing FastAPI app and TCP/WebSocket chat.
+Render web services do not accept public inbound UDP. The app's WebRTC option
+uses the existing WebSocket only for signaling; browser peers then attempt a
+direct peer-to-peer connection for chat and live voice.
 
-Configure the Render web service
---------------------------------
-Set these environment variables on Render:
+Use WebRTC chat on Render
+-------------------------
+Deploy the app normally to Render; no UDP port mapping or UDP listener is
+needed for WebRTC. Sign in from two browsers using different usernames, select
+the other user under Direct Messages, and choose WebRTC on both clients. Once
+the peer connection is established, direct text messages travel over an
+encrypted WebRTC data channel. Use the Voice call button to share live audio;
+the browser will request microphone permission.
 
-  UDP_PORT=9992
-  UDP_TEST_TARGET_HOST=<UDP VPS public IP or DNS name>
-  UDP_CHAT_TOKEN=<long random secret shared with local agents>
+The app configures Google's public STUN server by default. Some NATs, mobile
+networks, and restrictive Wi-Fi block direct peer connections. For those
+networks, configure a TURN service and set RTC_ICE_SERVERS in Render to a JSON
+array of ICE server objects. Example format:
 
-The web app uses UDP_TEST_TARGET_HOST for the benchmark destination and
-UDP_CHAT_TOKEN to authenticate local agents over HTTPS.
+  [{"urls":"turn:turn.example.net:3478","username":"user","credential":"password"}]
 
-Run the UDP listener on the public VPS
---------------------------------------
-Install Docker and Docker Compose on the VPS, get this repository there, and
-set the following environment variables in the VPS shell or its environment
-file:
+TURN credentials are delivered to clients, so use short-lived credentials
+where supported; do not put a permanent provider secret in public client
+configuration. If ICE fails and no TURN relay is configured, the peer chat and
+call will not connect; the app does not silently claim to have fallen back to
+TCP. Select TCP to return to the existing server-relayed chat.
 
-  UDP_PORT=9992
-  UDP_CHAT_TOKEN=<same long random secret as Render>
-  UDP_BENCH_DROP_FIRST=0
+WebRTC does use UDP when the network path permits, but its data and media are
+encrypted by the WebRTC protocols. It is not a raw UDP socket, and Wireshark
+cannot read the JSON chat content from those packets. The actual ICE path can
+also use a TURN relay and may use TCP/TLS when the network requires it.
 
-Start only the UDP service from the repository directory:
-
-  docker compose up -d --build udp
-
-Allow inbound UDP 9992 in both the VPS provider firewall/security group and
-the VPS host firewall. Verify the listener is running with:
-
-  docker compose logs -f udp
-
-Do not configure Render to run udp_server.py or expect Render to receive
-inbound UDP. After changing Render's environment variables, redeploy the web
-service. After changing the VPS listener or its environment, rebuild/restart
-the UDP service there.
-
-Start a local UDP chat agent
-----------------------------
-Each browser user who wants UDP chat runs one local agent. Set the agent secret
-to the same UDP_CHAT_TOKEN configured on Render and the VPS, and use the VPS
-public address as --host:
-
-  $env:UDP_CHAT_AGENT_TOKEN="<same random secret>"
-  python udp_sender_receiver.py chat-agent --server-url "https://<render-app-domain>" --host "<UDP-VPS-public-host>" --username "<chat-username>"
-
-Log in to the app with that same username, then select UDP or type:
-
-  /switch udp
-
-Return to the existing WebSocket/TCP chat with:
-
-  /switch tcp
-
-Only text messages are supported in UDP mode. GIFs and voice notes remain
-available in TCP mode. UDP peers send plaintext JSON datagrams directly to the
-cloud UDP listener; the browser talks to its local app over HTTPS for control
-and message display.
-
-UDP benchmark
--------------
-With the local chat agent running, type `/bench` in the chat or visit
-`/udp-test`. The agent sends 100 numbered UDP benchmark datagrams directly to
-the VPS and measures ACK RTT using its own monotonic clock. The benchmark page
-reports progress, loss, reordering, and average RTT.
-
-To run the standalone sender/receiver instead of the chat listener:
+Raw UDP sender/receiver benchmark
+---------------------------------
+For the assignment's inspectable, plaintext UDP packets, run the standalone
+receiver on a machine that has a public IP and allows inbound UDP. Render
+cannot host that receiver. On that UDP-capable host, run:
 
   python udp_sender_receiver.py recv --port 9992 --ack
-  python udp_sender_receiver.py send --host <receiver-address> --port 9992 --ack --retries 2
 
-Do not run the standalone receiver on port 9992 at the same time as the UDP
-chat service on that host.
+From the local machine, send a baseline and controlled-loss run with:
+
+  python udp_sender_receiver.py send --host <receiver-public-IP-or-DNS> --port 9992 --count 100 --ack --retries 2
+
+The `/udp-test` page and `/bench` command also use the configured local UDP
+agent to send 100 JSON datagrams to UDP_TEST_TARGET_HOST; this target must be
+the UDP-capable host, not the Render `onrender.com` address. Set
+UDP_TEST_TARGET_HOST and UDP_TEST_AGENT_TOKEN on Render, allow UDP 9992 in the
+receiver host's firewall, and run the agent using the same token:
+
+  $env:UDP_TEST_AGENT_TOKEN="<shared agent token>"
+  python udp_sender_receiver.py agent --server-url "https://<render-app-domain>" --host "<receiver-public-IP-or-DNS>" --port 9992
 
 Wireshark
 ---------
-Capture on the active network adapter and use:
+For the raw benchmark, capture on the active network adapter with:
 
   udp.port == 9992
 
-JSON packets are UTF-8 plaintext and Wireshark can decode them as UDP data.
-TCP chat remains the existing WebSocket connection; on an HTTPS deployment,
-its payload is TLS-encrypted on the network and will not appear as plaintext.
+The standalone benchmark JSON is plaintext and readable in the packet bytes.
+WebRTC packets are encrypted; use the browser's WebRTC internals/debug tools
+for connection diagnostics. The existing TCP chat remains WebSocket over
+HTTPS/WSS on a deployed Render app.
