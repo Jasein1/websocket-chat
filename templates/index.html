@@ -696,6 +696,7 @@
     let currentProtocol = "tcp";
     let udpBenchTimer = null;
     let rtcPeers = new Map();
+    let rtcConnectTimers = new Map();
     let localCallStream = null;
     let activeCallTarget = null;
     let activeTarget = "all";
@@ -1195,7 +1196,9 @@
     }
 
     function switchTarget(id, titleText, isDM = false) {
-      if (localCallStream && id !== activeCallTarget) endVoiceCall();
+      if (localCallStream && id !== activeCallTarget) {
+        stopLocalCallForPeer(activeCallTarget, true);
+      }
       if (id === "all" && currentProtocol === "webrtc") {
         currentProtocol = "tcp";
         typingBar.textContent = "WebRTC is direct-message only. Switched back to TCP for #general.";
@@ -1269,6 +1272,8 @@
           "WebRTC peer chat is encrypted. If ICE fails on this network, configure a TURN server.";
       } else {
         if (localCallStream) await endVoiceCall();
+        if (rtcPeers.has(activeTarget)) sendWebRtcSignal(activeTarget, { bye: true });
+        closeWebRtcPeer(activeTarget);
         currentProtocol = "tcp";
         typingBar.textContent = "TCP chat active.";
       }
@@ -1286,6 +1291,10 @@
 
     function getWebRtcPeer(username) {
       let peer = rtcPeers.get(username);
+      if (peer && ["failed", "closed"].includes(peer.pc.connectionState)) {
+        closeWebRtcPeer(username);
+        peer = null;
+      }
       if (peer) return peer;
 
       const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
@@ -1325,16 +1334,44 @@
       pc.onconnectionstatechange = () => {
         if (activeTarget === username) updateProtocolControls();
         if (pc.connectionState === "failed") {
-          typingBar.textContent =
-            `WebRTC could not connect to ${username}. This network may require a TURN relay.`;
+          fallbackToTcp(username, peer, "The network could not establish a WebRTC peer connection.");
+        }
+      };
+      pc.oniceconnectionstatechange = () => {
+        if (activeTarget !== username || currentProtocol !== "webrtc") return;
+        if (pc.iceConnectionState === "checking") {
+          typingBar.textContent = `Checking direct WebRTC connection to ${username}…`;
+        } else if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+          typingBar.textContent = `WebRTC network path connected to ${username}.`;
+        } else if (pc.iceConnectionState === "failed") {
+          fallbackToTcp(username, peer, "ICE checks failed; this network may require a TURN relay.");
         }
       };
       return peer;
     }
 
+    function clearWebRtcConnectTimer(username) {
+      const timer = rtcConnectTimers.get(username);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        rtcConnectTimers.delete(username);
+      }
+    }
+
+    function fallbackToTcp(username, peer, reason) {
+      if (rtcPeers.get(username) !== peer || currentProtocol !== "webrtc") return;
+      clearWebRtcConnectTimer(username);
+      sendWebRtcSignal(username, { bye: true });
+      closeWebRtcPeer(username);
+      currentProtocol = "tcp";
+      updateProtocolControls();
+      typingBar.textContent = `${reason} Switched to TCP chat. Configure TURN and select WebRTC to retry.`;
+    }
+
     function attachWebRtcDataChannel(username, peer, channel) {
       peer.channel = channel;
       channel.onopen = () => {
+        clearWebRtcConnectTimer(username);
         if (activeTarget === username) {
           typingBar.textContent = `Encrypted WebRTC chat connected to ${username}.`;
         }
@@ -1384,6 +1421,17 @@
       const peer = getWebRtcPeer(username);
       if (myUsername.localeCompare(username) < 0 && !peer.channel) {
         attachWebRtcDataChannel(username, peer, peer.pc.createDataChannel("chat"));
+      }
+      if (!rtcConnectTimers.has(username)) {
+        const timer = window.setTimeout(() => {
+          if (peer.channel && peer.channel.readyState === "open") return;
+          fallbackToTcp(
+            username,
+            peer,
+            `No WebRTC data channel connected to ${username} within 8 seconds.`
+          );
+        }, 8000);
+        rtcConnectTimers.set(username, timer);
       }
     }
 
@@ -1499,6 +1547,7 @@
 
     function closeWebRtcPeer(username) {
       const peer = rtcPeers.get(username);
+      clearWebRtcConnectTimer(username);
       if (!peer) return;
       peer.pc.ontrack = null;
       peer.pc.close();
