@@ -228,9 +228,15 @@ async def _tcp_to_ws_relay(
 
 
 async def _ws_ping_loop(websocket: WebSocket) -> None:
-    while True:
-        await asyncio.sleep(WS_PING_INTERVAL)
-        await manager.send_personal_message({"type": "ws-ping"}, websocket)
+    try:
+        while True:
+            await asyncio.sleep(WS_PING_INTERVAL)
+            await websocket.send_text('{"type":"ws-ping"}')
+    except Exception:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @app.websocket("/ws/{username}")
@@ -328,9 +334,13 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                             websocket,
                         )
                         continue
+                    protocol = data.get("protocol", "tcp")
+                    if protocol not in ("tcp", "webrtc"):
+                        protocol = "tcp"
                     manager.voice_calls[call_key] = {
                         "caller": username,
                         "accepted": False,
+                        "protocol": protocol,
                     }
                 elif action == "accept":
                     if call is None or call["caller"] == username or call["accepted"]:
@@ -341,7 +351,12 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                         continue
                     call["accepted"] = True
                     await manager.send_personal_message(
-                        {"type": "voice-call", "action": "accepted", "sender": username},
+                        {
+                            "type": "voice-call",
+                            "action": "accepted",
+                            "sender": username,
+                            "protocol": call.get("protocol", "tcp"),
+                        },
                         manager.get_socket_by_username(call["caller"]),
                     )
                     continue
@@ -363,6 +378,7 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                         "type": "voice-call",
                         "action": "incoming" if action == "invite" else action,
                         "sender": username,
+                        "protocol": (call or {}).get("protocol", data.get("protocol", "tcp")),
                     },
                     target_ws,
                 )
@@ -373,7 +389,7 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                 if (
                     not isinstance(target, str)
                     or not isinstance(encoded_audio, str)
-                    or len(encoded_audio) > 5464
+                    or len(encoded_audio) > 22000
                 ):
                     await manager.send_personal_message(
                         {"type": "voice-call-error", "error": "Invalid voice audio frame"},
@@ -388,7 +404,7 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                 if (
                     call is None
                     or not call["accepted"]
-                    or len(audio_bytes) > 4096
+                    or len(audio_bytes) > 16384
                     or not audio_bytes
                     or len(audio_bytes) % 2
                 ):
@@ -527,7 +543,7 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                         "reason": f"{target_peer} is offline.",
                     }, websocket)
 
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError, OSError):
         pass
     finally:
         relay_task.cancel()

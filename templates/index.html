@@ -1526,27 +1526,40 @@
     }
 
     async function toggleVoiceCall() {
-      if (localCallStream) {
+      if (localCallStream || activeCallTarget) {
         await endVoiceCall();
         return;
       }
-      if (activeTarget === "all") return;
+      if (activeTarget === "all") {
+        typingBar.textContent = "Select a user in Direct Messages to start a voice call.";
+        return;
+      }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        typingBar.textContent = "Voice calls require microphone permission in a secure HTTPS page.";
+        typingBar.textContent = "Voice calls require microphone permission in a secure HTTPS/localhost page.";
         return;
       }
       if (currentProtocol === "tcp") {
-        await startTcpVoiceCall();
+        await startTcpVoiceCall("tcp");
         return;
       }
+      // WebRTC (UDP) call: ring peer first via TCP signaling so callee clicks Accept (unlocks audio + mic)
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = activeTarget;
         activeCallProtocol = "webrtc";
-        const peer = getWebRtcPeer(activeCallTarget);
-        localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
-        voiceCallButton.textContent = "Hang up";
-        typingBar.textContent = `Calling ${activeTarget} over WebRTC…`;
+        if (!sendTcpVoiceCall(activeCallTarget, "invite", "webrtc")) {
+          stopLocalCallForPeer(activeCallTarget, false);
+          return;
+        }
+        tcpCallTimer = window.setTimeout(() => {
+          if (activeCallProtocol === "webrtc" && activeCallTarget) {
+            endVoiceCall();
+            typingBar.textContent = "Voice call timed out (no answer).";
+          }
+        }, 30000);
+        voiceCallButton.textContent = "Calling…";
+        typingBar.textContent = `Calling ${activeTarget} over UDP (WebRTC)…`;
+        updateProtocolControls();
       } catch (error) {
         if (localCallStream) localCallStream.getTracks().forEach(track => track.stop());
         localCallStream = null;
@@ -1559,11 +1572,17 @@
 
     async function endVoiceCall() {
       const target = activeCallTarget;
+      if (target) {
+        sendTcpVoiceCall(target, "hangup", activeCallProtocol || "tcp");
+      }
       if (target && activeCallProtocol === "tcp") {
-        sendTcpVoiceCall(target, "hangup");
         stopTcpVoiceCall();
       } else if (target) {
         stopLocalCallForPeer(target, true);
+      }
+      if (tcpCallTimer !== null) {
+        window.clearTimeout(tcpCallTimer);
+        tcpCallTimer = null;
       }
       updateProtocolControls();
       typingBar.textContent = "Voice call ended.";
@@ -1588,16 +1607,16 @@
       updateProtocolControls();
     }
 
-    function sendTcpVoiceCall(target, action) {
+    function sendTcpVoiceCall(target, action, protocol = "tcp") {
       if (!socket || socket.readyState !== WebSocket.OPEN) {
-        typingBar.textContent = "TCP voice call disconnected from the chat server.";
+        typingBar.textContent = "Voice call signaling disconnected from the chat server.";
         return false;
       }
-      socket.send(JSON.stringify({ type: "voice-call", target, action }));
+      socket.send(JSON.stringify({ type: "voice-call", target, action, protocol }));
       return true;
     }
 
-    async function startTcpVoiceCall() {
+    async function startTcpVoiceCall(protocol = "tcp") {
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         typingBar.textContent = "Connect to the chat server before starting a TCP voice call.";
         return;
@@ -1605,13 +1624,13 @@
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = activeTarget;
-        activeCallProtocol = "tcp";
-        if (!sendTcpVoiceCall(activeCallTarget, "invite")) {
+        activeCallProtocol = protocol;
+        if (!sendTcpVoiceCall(activeCallTarget, "invite", protocol)) {
           stopTcpVoiceCall();
           return;
         }
         tcpCallTimer = window.setTimeout(() => {
-          if (activeCallProtocol === "tcp" && activeCallTarget) {
+          if (activeCallProtocol === protocol && activeCallTarget) {
             endVoiceCall();
             typingBar.textContent = "TCP voice call timed out.";
           }
@@ -1625,53 +1644,78 @@
       }
     }
 
-    async function acceptTcpVoiceCall(username) {
+    async function acceptTcpVoiceCall(username, protocol = "tcp") {
       if (localCallStream || activeCallTarget || activeCallProtocol) {
-        sendTcpVoiceCall(username, "decline");
+        sendTcpVoiceCall(username, "decline", protocol);
         return;
       }
       if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        sendTcpVoiceCall(username, "decline");
-        typingBar.textContent = "TCP voice calls require microphone permission on a secure HTTPS page.";
+        sendTcpVoiceCall(username, "decline", protocol);
+        typingBar.textContent = "Voice calls require microphone permission on a secure HTTPS/localhost page.";
         return;
       }
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = username;
-        activeCallProtocol = "tcp";
-        sendTcpVoiceCall(username, "accept");
-        startTcpCallAudio();
-        typingBar.textContent = `TCP voice call connected with ${username}.`;
+        activeCallProtocol = protocol;
+        if (protocol === "webrtc") {
+          currentProtocol = "webrtc";
+          const peer = getWebRtcPeer(username);
+          localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
+          webrtcRemoteAudio.play().catch(() => {});
+          sendTcpVoiceCall(username, "accept", "webrtc");
+          typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
+        } else {
+          sendTcpVoiceCall(username, "accept", "tcp");
+          startTcpCallAudio();
+          typingBar.textContent = `TCP voice call connected with ${username}.`;
+        }
         updateProtocolControls();
       } catch (error) {
-        stopTcpVoiceCall();
-        sendTcpVoiceCall(username, "decline");
-        typingBar.textContent = `Could not accept TCP voice call: ${error.message}`;
+        if (protocol === "webrtc") stopLocalCallForPeer(username, false);
+        else stopTcpVoiceCall();
+        sendTcpVoiceCall(username, "decline", protocol);
+        typingBar.textContent = `Could not accept voice call: ${error.message}`;
       }
     }
 
     function handleTcpVoiceCall(payload) {
       const username = payload.sender;
+      const proto = payload.protocol || "tcp";
       if (payload.action === "incoming") {
-        if (window.confirm(`Incoming TCP voice call from ${username}. Accept?`)) {
-          acceptTcpVoiceCall(username);
+        const label = proto === "webrtc" ? "UDP (WebRTC)" : "TCP";
+        if (window.confirm(`Incoming ${label} voice call from ${username}. Accept?`)) {
+          acceptTcpVoiceCall(username, proto);
         } else {
-          sendTcpVoiceCall(username, "decline");
+          sendTcpVoiceCall(username, "decline", proto);
         }
         return;
       }
-      if (payload.action === "accepted" && activeCallTarget === username &&
-          activeCallProtocol === "tcp" && localCallStream) {
+      if (payload.action === "accepted" && activeCallTarget === username && localCallStream) {
         if (tcpCallTimer !== null) window.clearTimeout(tcpCallTimer);
         tcpCallTimer = null;
-        startTcpCallAudio();
-        typingBar.textContent = `TCP voice call connected with ${username}.`;
+        if (proto === "webrtc") {
+          activeCallProtocol = "webrtc";
+          const peer = getWebRtcPeer(username);
+          localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
+          webrtcRemoteAudio.play().catch(() => {});
+          typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
+        } else {
+          activeCallProtocol = "tcp";
+          startTcpCallAudio();
+          typingBar.textContent = `TCP voice call connected with ${username}.`;
+        }
+        updateProtocolControls();
       } else if (payload.action === "decline" && activeCallTarget === username) {
-        stopTcpVoiceCall();
-        typingBar.textContent = `${username} declined the TCP voice call.`;
+        if (tcpCallTimer !== null) { window.clearTimeout(tcpCallTimer); tcpCallTimer = null; }
+        if (activeCallProtocol === "webrtc") stopLocalCallForPeer(username, false);
+        else stopTcpVoiceCall();
+        typingBar.textContent = `${username} declined the voice call.`;
       } else if (payload.action === "hangup" && activeCallTarget === username) {
-        stopTcpVoiceCall();
-        typingBar.textContent = `${username} ended the TCP voice call.`;
+        if (tcpCallTimer !== null) { window.clearTimeout(tcpCallTimer); tcpCallTimer = null; }
+        if (activeCallProtocol === "webrtc") stopLocalCallForPeer(username, false);
+        else stopTcpVoiceCall();
+        typingBar.textContent = `${username} ended the voice call.`;
       }
     }
 
@@ -1732,7 +1776,7 @@
       if (!tcpCallAudioContext || typeof encodedAudio !== "string") return;
       try {
         const binary = atob(encodedAudio);
-        if (!binary.length || binary.length % 2 !== 0 || binary.length > 4096) return;
+        if (!binary.length || binary.length % 2 !== 0 || binary.length > 16384) return;
         const pcm = new DataView(new ArrayBuffer(binary.length));
         for (let index = 0; index < binary.length; index += 1) {
           pcm.setUint8(index, binary.charCodeAt(index));
@@ -1953,6 +1997,13 @@
       const others = users.filter(u => u !== myUsername);
       userCountEl.textContent = others.length;
       userListEl.innerHTML = "";
+
+      if (activeTarget !== "all" && !others.includes(activeTarget)) {
+        typingBar.textContent = `@${activeTarget} went offline.`;
+        if (activeCallTarget === activeTarget) {
+          endVoiceCall();
+        }
+      }
 
       others.forEach(u => {
         const count = unreadCounts[u] || 0;
