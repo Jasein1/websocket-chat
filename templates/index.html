@@ -1335,10 +1335,15 @@
       voiceCallButton.disabled = activeTarget === "all" ||
         !socket || socket.readyState !== WebSocket.OPEN ||
         Boolean(localCallStream && activeCallTarget !== activeTarget);
+      const isRtcConnected = peer && (
+        peer.pc.connectionState === "connected" ||
+        peer.pc.iceConnectionState === "connected" ||
+        peer.pc.iceConnectionState === "completed"
+      );
       if (currentProtocol === "webrtc") {
         socketBadge.className = "socket-status-pill";
-        socketStatusText.textContent = peer && peer.pc.connectionState === "connected"
-          ? "WebRTC connected"
+        socketStatusText.textContent = isRtcConnected
+          ? "UDP (WebRTC) connected"
           : "WebRTC connecting";
       } else if (socket && socket.readyState === WebSocket.OPEN) {
         socketBadge.className = "socket-status-pill";
@@ -1501,6 +1506,7 @@
         }
       };
       pc.oniceconnectionstatechange = () => {
+        if (activeTarget === username || activeCallTarget === username) updateProtocolControls();
         if (activeCallTarget !== username && (activeTarget !== username || currentProtocol !== "webrtc")) return;
         if (pc.iceConnectionState === "checking") {
           typingBar.textContent = `Checking direct UDP (WebRTC) path to ${username}…`;
@@ -1594,7 +1600,7 @@
     function startWebRtcPeer(username) {
       if (!username || username === "all" || !socket || socket.readyState !== WebSocket.OPEN) return;
       const peer = getWebRtcPeer(username);
-      if (myUsername.localeCompare(username) < 0 && !peer.channel) {
+      if (!peer.channel) {
         attachWebRtcDataChannel(username, peer, peer.pc.createDataChannel("chat"));
       }
     }

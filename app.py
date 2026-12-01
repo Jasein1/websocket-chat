@@ -99,7 +99,11 @@ manager: ChatRoomManager = ChatRoomManager()
 
 
 def get_ice_servers() -> List[Dict[str, Any]]:
-    rtc_ice_servers: List[Dict[str, Any]] = [{"urls": "stun:stun.l.google.com:19302"}]
+    rtc_ice_servers: List[Dict[str, Any]] = [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+        {"urls": "stun:stun.cloudflare.com:3478"},
+    ]
     turn_urls = os.environ.get("TURN_URLS", "").strip()
     if turn_urls:
         turn_entry: Dict[str, Any] = {
