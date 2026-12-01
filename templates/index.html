@@ -1397,7 +1397,18 @@
       document.getElementById("incomingCallModal").classList.remove("open");
     }
 
+    function ensureTcpAudioContext() {
+      if (!tcpCallAudioContext) {
+        tcpCallAudioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+      }
+      if (tcpCallAudioContext.state === "suspended") {
+        tcpCallAudioContext.resume().catch(() => {});
+      }
+      return tcpCallAudioContext;
+    }
+
     async function acceptIncomingCall() {
+      ensureTcpAudioContext();
       const req = pendingIncomingCall;
       pendingIncomingCall = null;
       hideIncomingCallModal();
@@ -1717,6 +1728,7 @@
         return;
       }
       // Voice calls use UDP (WebRTC) by default; signaling travels over TCP
+      ensureTcpAudioContext();
       closeWebRtcPeer(activeTarget);
       currentProtocol = "webrtc";
       try {
@@ -1877,9 +1889,9 @@
           rtcConnectTimers.set(username, window.setTimeout(() => {
             if (activeCallTarget === username && activeCallProtocol === "webrtc" &&
                 !["connected", "completed"].includes(peer.pc.iceConnectionState)) {
-              fallbackToTcp(username, peer, "Direct UDP timed out (12s) —");
+              fallbackToTcp(username, peer, "Direct UDP blocked (4s) —");
             }
-          }, 12000));
+          }, 4000));
           typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
         } else {
           activeCallProtocol = "tcp";
@@ -1913,11 +1925,8 @@
     }
 
     function startTcpCallAudio() {
-      if (!localCallStream || tcpCallAudioContext) return;
-      tcpCallAudioContext = new AudioContext({ sampleRate: 16000 });
-      tcpCallAudioContext.resume().catch(error => {
-        console.error("Could not resume TCP call audio:", error);
-      });
+      if (!localCallStream || tcpCallProcessor) return;
+      ensureTcpAudioContext();
       const input = tcpCallAudioContext.createMediaStreamSource(localCallStream);
       tcpCallProcessor = tcpCallAudioContext.createScriptProcessor(4096, 1, 1);
       tcpCallProcessor.onaudioprocess = event => {
