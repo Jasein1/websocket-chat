@@ -2,18 +2,23 @@ WebRTC and UDP benchmark
 ========================
 
 Render continues to host the existing FastAPI app and TCP/WebSocket chat.
-Render web services do not accept public inbound UDP. The app's WebRTC option
-uses the existing WebSocket only for signaling; browser peers then attempt a
-direct peer-to-peer connection for chat and live voice.
+Render web services do not accept public inbound UDP. Choose TCP for
+server-relayed chat and live voice, or UDP (WebRTC) for direct peer-to-peer
+chat and live voice. WebRTC uses the existing WebSocket only for signaling;
+voice media normally travels over an encrypted UDP path.
 
 Use WebRTC chat on Render
 -------------------------
 Deploy the app normally to Render; no UDP port mapping or UDP listener is
-needed for WebRTC. Sign in from two browsers using different usernames, select
-the other user under Direct Messages, and choose WebRTC on both clients. Once
-the peer connection is established, direct text messages travel over an
-encrypted WebRTC data channel. Use the Voice call button to share live audio;
-the browser will request microphone permission.
+needed for WebRTC. Sign in from two browsers using different usernames and
+select the other user under Direct Messages. Choose UDP (WebRTC) on both clients
+for direct chat and voice. The Voice call button requests microphone permission;
+the other user must accept the call. WebRTC encrypts voice media and chat data.
+
+Choose TCP on both clients to place a voice call relayed as audio frames through
+the app's WebSocket server. This mode requires both users to remain connected
+to the server and can add latency and server bandwidth. TCP-relayed audio is
+protected by HTTPS/WSS in transit but is not end-to-end encrypted.
 
 The app configures Google's public STUN server by default. Some NATs, mobile
 networks, and restrictive Wi-Fi block direct peer connections. For those
@@ -24,14 +29,15 @@ array of ICE server objects. Example format:
 
 TURN credentials are delivered to clients, so use short-lived credentials
 where supported; do not put a permanent provider secret in public client
-configuration. If ICE fails and no TURN relay is configured, the peer chat and
-call will not connect; the app does not silently claim to have fallen back to
-TCP. Select TCP to return to the existing server-relayed chat.
+configuration. If ICE fails and no TURN relay is configured, WebRTC chat and
+calls will not connect; select TCP to use the server-relayed chat and voice
+call instead.
 
-WebRTC does use UDP when the network path permits, but its data and media are
-encrypted by the WebRTC protocols. It is not a raw UDP socket, and Wireshark
-cannot read the JSON chat content from those packets. The actual ICE path can
-also use a TURN relay and may use TCP/TLS when the network requires it.
+WebRTC prefers UDP when the network path permits, but ICE may use a TURN relay
+or TCP/TLS when required by the network. Thus UDP (WebRTC) selects peer-to-peer
+WebRTC voice, but cannot guarantee the negotiated network path uses UDP on
+every network. WebRTC is not a raw UDP socket, and Wireshark cannot read the
+encrypted chat or audio content from its packets.
 
 Raw UDP sender/receiver benchmark
 ---------------------------------

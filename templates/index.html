@@ -611,9 +611,9 @@
             <span id="activeTargetTitle">general</span>
           </div>
         </div>
-        <div class="transport-controls" aria-label="Chat transport">
+        <div class="transport-controls" aria-label="Chat and voice transport">
           <button type="button" id="tcpTransportButton" class="transport-btn active" onclick="switchProtocol('tcp')" disabled>TCP</button>
-          <button type="button" id="webrtcTransportButton" class="transport-btn" onclick="switchProtocol('webrtc')" disabled>WebRTC</button>
+          <button type="button" id="webrtcTransportButton" class="transport-btn" onclick="switchProtocol('webrtc')" disabled>UDP (WebRTC)</button>
           <button type="button" id="voiceCallButton" class="transport-btn" onclick="toggleVoiceCall()" disabled>Voice call</button>
           <div id="socketBadge" class="socket-status-pill offline">
             <span id="socketStatusText">Disconnected</span>
@@ -699,6 +699,11 @@
     let rtcConnectTimers = new Map();
     let localCallStream = null;
     let activeCallTarget = null;
+    let activeCallProtocol = null;
+    let tcpCallAudioContext = null;
+    let tcpCallProcessor = null;
+    let tcpCallPlaybackTime = 0;
+    let tcpCallTimer = null;
     let activeTarget = "all";
     let typingTimer = null;
     let mediaRecorder = null;
@@ -1237,7 +1242,8 @@
       voiceCallButton.textContent = localCallStream
         ? (activeCallTarget === activeTarget ? "Hang up" : `On call with ${activeCallTarget}`)
         : "Voice call";
-      voiceCallButton.disabled = currentProtocol !== "webrtc" || activeTarget === "all" ||
+      voiceCallButton.disabled = activeTarget === "all" ||
+        !socket || socket.readyState !== WebSocket.OPEN ||
         Boolean(localCallStream && activeCallTarget !== activeTarget);
       if (currentProtocol === "webrtc") {
         socketBadge.className = "socket-status-pill";
@@ -1257,6 +1263,7 @@
       if (!myUsername || !["tcp", "webrtc"].includes(protocol)) return;
       if (protocol === currentProtocol) return;
 
+      if (localCallStream) await endVoiceCall();
       if (protocol === "webrtc") {
         if (activeTarget === "all") {
           typingBar.textContent = "Select a connected user in Direct Messages to use WebRTC chat.";
@@ -1271,7 +1278,6 @@
         typingBar.textContent =
           "WebRTC peer chat is encrypted. If ICE fails on this network, configure a TURN server.";
       } else {
-        if (localCallStream) await endVoiceCall();
         if (rtcPeers.has(activeTarget)) sendWebRtcSignal(activeTarget, { bye: true });
         closeWebRtcPeer(activeTarget);
         currentProtocol = "tcp";
@@ -1362,10 +1368,13 @@
       if (rtcPeers.get(username) !== peer || currentProtocol !== "webrtc") return;
       clearWebRtcConnectTimer(username);
       sendWebRtcSignal(username, { bye: true });
+      if (activeCallTarget === username && activeCallProtocol === "webrtc") {
+        stopLocalCallForPeer(username, false);
+      }
       closeWebRtcPeer(username);
       currentProtocol = "tcp";
       updateProtocolControls();
-      typingBar.textContent = `${reason} Switched to TCP chat. Configure TURN and select WebRTC to retry.`;
+      typingBar.textContent = `${reason} Switched to TCP. Configure TURN and select UDP (WebRTC) to retry voice calls.`;
     }
 
     function attachWebRtcDataChannel(username, peer, channel) {
@@ -1464,13 +1473,34 @@
       if (!signal.description) return;
 
       const description = signal.description;
-      if (description.type === "offer" && typeof description.sdp === "string" &&
-          description.sdp.includes("m=audio") &&
-          activeCallTarget !== username &&
-          !window.confirm(`Incoming WebRTC voice call from ${username}. Accept?`)) {
-        sendWebRtcSignal(username, { bye: true });
-        closeWebRtcPeer(username);
-        return;
+      const incomingAudioCall = description.type === "offer" &&
+        typeof description.sdp === "string" && description.sdp.includes("m=audio");
+      if (incomingAudioCall && activeCallTarget !== username) {
+        if (!window.confirm(`Incoming UDP/WebRTC voice call from ${username}. Accept?`)) {
+          sendWebRtcSignal(username, { bye: true });
+          closeWebRtcPeer(username);
+          return;
+        }
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("Microphone access requires HTTPS and browser support.");
+          }
+          localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          activeCallTarget = username;
+          activeCallProtocol = "webrtc";
+          currentProtocol = "webrtc";
+          updateProtocolControls();
+          localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
+        } catch (error) {
+          if (localCallStream) localCallStream.getTracks().forEach(track => track.stop());
+          localCallStream = null;
+          activeCallTarget = null;
+          activeCallProtocol = null;
+          sendWebRtcSignal(username, { bye: true });
+          closeWebRtcPeer(username);
+          typingBar.textContent = `Could not accept UDP voice call: ${error.message}`;
+          return;
+        }
       }
       const readyForOffer = !peer.makingOffer &&
         (pc.signalingState === "stable" || peer.settingRemoteAnswer);
@@ -1500,14 +1530,19 @@
         await endVoiceCall();
         return;
       }
-      if (currentProtocol !== "webrtc" || activeTarget === "all") return;
+      if (activeTarget === "all") return;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         typingBar.textContent = "Voice calls require microphone permission in a secure HTTPS page.";
+        return;
+      }
+      if (currentProtocol === "tcp") {
+        await startTcpVoiceCall();
         return;
       }
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = activeTarget;
+        activeCallProtocol = "webrtc";
         const peer = getWebRtcPeer(activeCallTarget);
         localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
         voiceCallButton.textContent = "Hang up";
@@ -1516,6 +1551,7 @@
         if (localCallStream) localCallStream.getTracks().forEach(track => track.stop());
         localCallStream = null;
         activeCallTarget = null;
+        activeCallProtocol = null;
         updateProtocolControls();
         typingBar.textContent = `Could not start voice call: ${error.message}`;
       }
@@ -1523,13 +1559,18 @@
 
     async function endVoiceCall() {
       const target = activeCallTarget;
-      if (target) stopLocalCallForPeer(target, true);
+      if (target && activeCallProtocol === "tcp") {
+        sendTcpVoiceCall(target, "hangup");
+        stopTcpVoiceCall();
+      } else if (target) {
+        stopLocalCallForPeer(target, true);
+      }
       updateProtocolControls();
       typingBar.textContent = "Voice call ended.";
     }
 
     function stopLocalCallForPeer(username, notify) {
-      if (activeCallTarget !== username) return;
+      if (activeCallTarget !== username || activeCallProtocol !== "webrtc") return;
       const peer = rtcPeers.get(username);
       if (peer && localCallStream) {
         for (const track of localCallStream.getTracks()) {
@@ -1543,6 +1584,200 @@
         localCallStream = null;
       }
       activeCallTarget = null;
+      activeCallProtocol = null;
+      updateProtocolControls();
+    }
+
+    function sendTcpVoiceCall(target, action) {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        typingBar.textContent = "TCP voice call disconnected from the chat server.";
+        return false;
+      }
+      socket.send(JSON.stringify({ type: "voice-call", target, action }));
+      return true;
+    }
+
+    async function startTcpVoiceCall() {
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        typingBar.textContent = "Connect to the chat server before starting a TCP voice call.";
+        return;
+      }
+      try {
+        localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeCallTarget = activeTarget;
+        activeCallProtocol = "tcp";
+        if (!sendTcpVoiceCall(activeCallTarget, "invite")) {
+          stopTcpVoiceCall();
+          return;
+        }
+        tcpCallTimer = window.setTimeout(() => {
+          if (activeCallProtocol === "tcp" && activeCallTarget) {
+            endVoiceCall();
+            typingBar.textContent = "TCP voice call timed out.";
+          }
+        }, 30000);
+        voiceCallButton.textContent = "Calling…";
+        typingBar.textContent = `Calling ${activeTarget} over TCP…`;
+        updateProtocolControls();
+      } catch (error) {
+        stopTcpVoiceCall();
+        typingBar.textContent = `Could not start TCP voice call: ${error.message}`;
+      }
+    }
+
+    async function acceptTcpVoiceCall(username) {
+      if (localCallStream || activeCallTarget || activeCallProtocol) {
+        sendTcpVoiceCall(username, "decline");
+        return;
+      }
+      if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        sendTcpVoiceCall(username, "decline");
+        typingBar.textContent = "TCP voice calls require microphone permission on a secure HTTPS page.";
+        return;
+      }
+      try {
+        localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeCallTarget = username;
+        activeCallProtocol = "tcp";
+        sendTcpVoiceCall(username, "accept");
+        startTcpCallAudio();
+        typingBar.textContent = `TCP voice call connected with ${username}.`;
+        updateProtocolControls();
+      } catch (error) {
+        stopTcpVoiceCall();
+        sendTcpVoiceCall(username, "decline");
+        typingBar.textContent = `Could not accept TCP voice call: ${error.message}`;
+      }
+    }
+
+    function handleTcpVoiceCall(payload) {
+      const username = payload.sender;
+      if (payload.action === "incoming") {
+        if (window.confirm(`Incoming TCP voice call from ${username}. Accept?`)) {
+          acceptTcpVoiceCall(username);
+        } else {
+          sendTcpVoiceCall(username, "decline");
+        }
+        return;
+      }
+      if (payload.action === "accepted" && activeCallTarget === username &&
+          activeCallProtocol === "tcp" && localCallStream) {
+        if (tcpCallTimer !== null) window.clearTimeout(tcpCallTimer);
+        tcpCallTimer = null;
+        startTcpCallAudio();
+        typingBar.textContent = `TCP voice call connected with ${username}.`;
+      } else if (payload.action === "decline" && activeCallTarget === username) {
+        stopTcpVoiceCall();
+        typingBar.textContent = `${username} declined the TCP voice call.`;
+      } else if (payload.action === "hangup" && activeCallTarget === username) {
+        stopTcpVoiceCall();
+        typingBar.textContent = `${username} ended the TCP voice call.`;
+      }
+    }
+
+    function startTcpCallAudio() {
+      if (!localCallStream || tcpCallAudioContext) return;
+      tcpCallAudioContext = new AudioContext({ sampleRate: 16000 });
+      tcpCallAudioContext.resume().catch(error => {
+        console.error("Could not resume TCP call audio:", error);
+      });
+      const input = tcpCallAudioContext.createMediaStreamSource(localCallStream);
+      tcpCallProcessor = tcpCallAudioContext.createScriptProcessor(4096, 1, 1);
+      tcpCallProcessor.onaudioprocess = event => {
+        event.outputBuffer.getChannelData(0).fill(0);
+        if (activeCallProtocol !== "tcp" || !activeCallTarget ||
+            !socket || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 64000) return;
+        const samples = resampleAudio(
+          event.inputBuffer.getChannelData(0),
+          tcpCallAudioContext.sampleRate,
+          16000
+        );
+        if (samples.length === 0) return;
+        const pcm = new ArrayBuffer(samples.length * 2);
+        const view = new DataView(pcm);
+        samples.forEach((sample, index) => {
+          const value = Math.max(-1, Math.min(1, sample));
+          view.setInt16(index * 2, value < 0 ? value * 32768 : value * 32767, true);
+        });
+        const bytes = new Uint8Array(pcm);
+        let binary = "";
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+        }
+        socket.send(JSON.stringify({
+          type: "voice-audio",
+          target: activeCallTarget,
+          audio: btoa(binary)
+        }));
+      };
+      input.connect(tcpCallProcessor);
+      tcpCallProcessor.connect(tcpCallAudioContext.destination);
+    }
+
+    function resampleAudio(input, inputRate, outputRate) {
+      if (inputRate === outputRate) return input;
+      const length = Math.floor(input.length * outputRate / inputRate);
+      const output = new Float32Array(length);
+      for (let index = 0; index < length; index += 1) {
+        const position = index * inputRate / outputRate;
+        const lower = Math.floor(position);
+        const upper = Math.min(lower + 1, input.length - 1);
+        const fraction = position - lower;
+        output[index] = input[lower] * (1 - fraction) + input[upper] * fraction;
+      }
+      return output;
+    }
+
+    function playTcpCallAudio(encodedAudio) {
+      if (!tcpCallAudioContext || typeof encodedAudio !== "string") return;
+      try {
+        const binary = atob(encodedAudio);
+        if (!binary.length || binary.length % 2 !== 0 || binary.length > 4096) return;
+        const pcm = new DataView(new ArrayBuffer(binary.length));
+        for (let index = 0; index < binary.length; index += 1) {
+          pcm.setUint8(index, binary.charCodeAt(index));
+        }
+        const audio = tcpCallAudioContext.createBuffer(1, binary.length / 2, 16000);
+        const channel = audio.getChannelData(0);
+        for (let index = 0; index < channel.length; index += 1) {
+          channel[index] = pcm.getInt16(index * 2, true) / 32768;
+        }
+        const source = tcpCallAudioContext.createBufferSource();
+        source.buffer = audio;
+        source.connect(tcpCallAudioContext.destination);
+        if (tcpCallPlaybackTime - tcpCallAudioContext.currentTime > 0.3) {
+          tcpCallPlaybackTime = tcpCallAudioContext.currentTime;
+        }
+        const startAt = Math.max(tcpCallAudioContext.currentTime + 0.04, tcpCallPlaybackTime);
+        source.start(startAt);
+        tcpCallPlaybackTime = startAt + audio.duration;
+      } catch (error) {
+        console.error("Could not play TCP voice audio frame:", error);
+      }
+    }
+
+    function stopTcpVoiceCall() {
+      if (tcpCallTimer !== null) window.clearTimeout(tcpCallTimer);
+      tcpCallTimer = null;
+      if (tcpCallProcessor) {
+        tcpCallProcessor.disconnect();
+        tcpCallProcessor.onaudioprocess = null;
+        tcpCallProcessor = null;
+      }
+      if (tcpCallAudioContext) {
+        tcpCallAudioContext.close().catch(error => {
+          console.error("Could not close TCP call audio:", error);
+        });
+        tcpCallAudioContext = null;
+      }
+      tcpCallPlaybackTime = 0;
+      if (localCallStream) {
+        localCallStream.getTracks().forEach(track => track.stop());
+        localCallStream = null;
+      }
+      activeCallTarget = null;
+      activeCallProtocol = null;
+      updateProtocolControls();
     }
 
     function closeWebRtcPeer(username) {
@@ -1556,6 +1791,7 @@
         localCallStream.getTracks().forEach(track => track.stop());
         localCallStream = null;
         activeCallTarget = null;
+        activeCallProtocol = null;
       }
       webrtcRemoteAudio.srcObject = null;
       updateProtocolControls();
@@ -1629,6 +1865,10 @@
       };
 
       socket.onclose = () => {
+        if (activeCallProtocol === "tcp") stopTcpVoiceCall();
+        else if (activeCallProtocol === "webrtc" && activeCallTarget) {
+          stopLocalCallForPeer(activeCallTarget, false);
+        }
         rtcPeers.forEach((peer, username) => closeWebRtcPeer(username));
         updateProtocolControls();
       };
@@ -1641,12 +1881,28 @@
           payload = { type: "message", target: "all", sender: "Unknown", content: event.data, kind: "text" };
         }
 
+        if (payload.type === "ws-ping") return;
         if (payload.type === "webrtc-signal") {
           handleWebRtcSignal(payload.sender, payload.signal || {});
           return;
         }
         if (payload.type === "webrtc-error") {
           typingBar.textContent = payload.error || "WebRTC signaling error.";
+          return;
+        }
+        if (payload.type === "voice-call") {
+          handleTcpVoiceCall(payload);
+          return;
+        }
+        if (payload.type === "voice-audio") {
+          if (payload.sender === activeCallTarget && activeCallProtocol === "tcp") {
+            playTcpCallAudio(payload.audio);
+          }
+          return;
+        }
+        if (payload.type === "voice-call-error") {
+          typingBar.textContent = payload.error || "TCP voice call failed.";
+          if (activeCallProtocol === "tcp") stopTcpVoiceCall();
           return;
         }
 

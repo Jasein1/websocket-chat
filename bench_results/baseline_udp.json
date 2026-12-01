@@ -1,0 +1,15 @@
+{
+  "label": "baseline",
+  "proto": "UDP",
+  "sent": 100,
+  "received": 100,
+  "unique": 100,
+  "missing": 0,
+  "duplicates": 0,
+  "out_of_order": 0,
+  "min_rtt_ms": 0.319,
+  "avg_rtt_ms": 0.541,
+  "p95_rtt_ms": 0.813,
+  "max_rtt_ms": 2.255,
+  "total_ms": 7212.46
+}

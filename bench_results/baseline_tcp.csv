@@ -1,0 +1,2 @@
+label,proto,sent,received,unique,missing,duplicates,out_of_order,min_rtt_ms,avg_rtt_ms,p95_rtt_ms,max_rtt_ms,total_ms
+baseline,TCP,100,100,100,0,0,0,0.346,0.585,0.98,1.639,6096.77
