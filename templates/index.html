@@ -1469,13 +1469,18 @@
       };
       pc.ondatachannel = event => attachWebRtcDataChannel(username, peer, event.channel);
       pc.ontrack = event => {
-        webrtcRemoteAudio.srcObject = event.streams[0];
+        const stream = (event.streams && event.streams[0]) ? event.streams[0] : new MediaStream([event.track]);
+        webrtcRemoteAudio.srcObject = stream;
+        webrtcRemoteAudio.muted = false;
+        webrtcRemoteAudio.volume = 1.0;
         webrtcRemoteAudio.play().catch(() => {
-          typingBar.textContent = `Incoming audio from ${username}. Interact with the page to enable playback.`;
+          typingBar.textContent = `Incoming audio from ${username}. Click anywhere on the page to enable audio.`;
         });
-        typingBar.textContent = `Voice audio connected with ${username}. Click Voice call to enable your microphone.`;
+        typingBar.textContent = `UDP (WebRTC) voice audio connected with ${username}.`;
+        updateActiveCallBanner();
       };
       pc.onnegotiationneeded = async () => {
+        if (peer.suppressOffer) return;
         try {
           peer.makingOffer = true;
           await pc.setLocalDescription();
@@ -1488,18 +1493,22 @@
       };
       pc.onconnectionstatechange = () => {
         if (activeTarget === username) updateProtocolControls();
-        if (pc.connectionState === "failed") {
-          fallbackToTcp(username, peer, "The network could not establish a WebRTC peer connection.");
+        if (pc.connectionState === "connected") {
+          clearWebRtcConnectTimer(username);
+          typingBar.textContent = `UDP (WebRTC) connected with ${username}.`;
+        } else if (pc.connectionState === "failed") {
+          fallbackToTcp(username, peer, "Direct UDP (WebRTC) blocked by NAT/firewall.");
         }
       };
       pc.oniceconnectionstatechange = () => {
-        if (activeTarget !== username || currentProtocol !== "webrtc") return;
+        if (activeCallTarget !== username && (activeTarget !== username || currentProtocol !== "webrtc")) return;
         if (pc.iceConnectionState === "checking") {
-          typingBar.textContent = `Checking direct WebRTC connection to ${username}…`;
+          typingBar.textContent = `Checking direct UDP (WebRTC) path to ${username}…`;
         } else if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
-          typingBar.textContent = `WebRTC network path connected to ${username}.`;
+          clearWebRtcConnectTimer(username);
+          typingBar.textContent = `UDP (WebRTC) voice connected with ${username}.`;
         } else if (pc.iceConnectionState === "failed") {
-          fallbackToTcp(username, peer, "ICE checks failed; this network may require a TURN relay.");
+          fallbackToTcp(username, peer, "ICE/UDP checks failed on this network.");
         }
       };
       return peer;
@@ -1514,16 +1523,24 @@
     }
 
     function fallbackToTcp(username, peer, reason) {
-      if (rtcPeers.get(username) !== peer || currentProtocol !== "webrtc") return;
+      if (rtcPeers.get(username) !== peer) return;
       clearWebRtcConnectTimer(username);
+      const inActiveCall = activeCallTarget === username && activeCallProtocol === "webrtc" && Boolean(localCallStream);
       sendWebRtcSignal(username, { bye: true });
-      if (activeCallTarget === username && activeCallProtocol === "webrtc") {
-        stopLocalCallForPeer(username, false);
-      }
-      closeWebRtcPeer(username);
+      rtcPeers.delete(username);
+      try { peer.pc.close(); } catch (e) {}
       currentProtocol = "tcp";
-      updateProtocolControls();
-      typingBar.textContent = `${reason} Switched to TCP. Configure TURN and select UDP (WebRTC) to retry voice calls.`;
+
+      if (inActiveCall) {
+        activeCallProtocol = "tcp";
+        sendTcpVoiceCall(username, "fallback-tcp", "tcp");
+        startTcpCallAudio();
+        updateProtocolControls();
+        typingBar.textContent = `${reason} Switched active call to TCP relay.`;
+      } else {
+        updateProtocolControls();
+        typingBar.textContent = `${reason} Switched to TCP.`;
+      }
     }
 
     function attachWebRtcDataChannel(username, peer, channel) {
@@ -1800,6 +1817,8 @@
         if (protocol === "webrtc") {
           currentProtocol = "webrtc";
           const peer = getWebRtcPeer(username);
+          // Callee waits for caller's SDP offer to avoid offer-glare collisions
+          peer.suppressOffer = true;
           localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
           webrtcRemoteAudio.play().catch(() => {});
           sendTcpVoiceCall(username, "accept", "webrtc");
@@ -1831,8 +1850,16 @@
         if (proto === "webrtc") {
           activeCallProtocol = "webrtc";
           const peer = getWebRtcPeer(username);
+          peer.suppressOffer = false;
           localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
           webrtcRemoteAudio.play().catch(() => {});
+          clearWebRtcConnectTimer(username);
+          rtcConnectTimers.set(username, window.setTimeout(() => {
+            if (activeCallTarget === username && activeCallProtocol === "webrtc" &&
+                !["connected", "completed"].includes(peer.pc.iceConnectionState)) {
+              fallbackToTcp(username, peer, "Direct UDP timed out (8s) —");
+            }
+          }, 8000));
           typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
         } else {
           activeCallProtocol = "tcp";
@@ -1840,6 +1867,18 @@
           typingBar.textContent = `TCP voice call connected with ${username}.`;
         }
         updateProtocolControls();
+      } else if (payload.action === "fallback-tcp" && activeCallTarget === username && localCallStream) {
+        clearWebRtcConnectTimer(username);
+        const existingPeer = rtcPeers.get(username);
+        if (existingPeer) {
+          rtcPeers.delete(username);
+          try { existingPeer.pc.close(); } catch (e) {}
+        }
+        activeCallProtocol = "tcp";
+        currentProtocol = "tcp";
+        startTcpCallAudio();
+        updateProtocolControls();
+        typingBar.textContent = `Switched call with ${username} to TCP relay (UDP blocked on network).`;
       } else if (payload.action === "decline" && activeCallTarget === username) {
         if (tcpCallTimer !== null) { window.clearTimeout(tcpCallTimer); tcpCallTimer = null; }
         if (activeCallProtocol === "webrtc") stopLocalCallForPeer(username, false);

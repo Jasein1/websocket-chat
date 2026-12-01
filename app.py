@@ -308,7 +308,7 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                     not isinstance(target, str)
                     or not target
                     or target == username
-                    or action not in {"invite", "accept", "decline", "hangup"}
+                    or action not in {"invite", "accept", "decline", "hangup", "fallback-tcp"}
                 ):
                     await manager.send_personal_message(
                         {"type": "voice-call-error", "error": "Invalid voice call request"},
@@ -372,6 +372,11 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                     if call is None:
                         continue
                     manager.voice_calls.pop(call_key, None)
+                elif action == "fallback-tcp":
+                    if call is None:
+                        continue
+                    call["protocol"] = "tcp"
+                    call["accepted"] = True
 
                 await manager.send_personal_message(
                     {
