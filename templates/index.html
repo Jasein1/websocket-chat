@@ -1546,9 +1546,8 @@
       if (rtcPeers.get(username) !== peer) return;
       clearWebRtcConnectTimer(username);
       const inActiveCall = activeCallTarget === username && activeCallProtocol === "webrtc" && Boolean(localCallStream);
-      sendWebRtcSignal(username, { bye: true });
       rtcPeers.delete(username);
-      try { peer.pc.close(); } catch (e) {}
+      try { peer.pc.ontrack = null; peer.pc.close(); } catch (e) {}
       currentProtocol = "tcp";
 
       if (inActiveCall) {
@@ -1558,6 +1557,7 @@
         updateProtocolControls();
         typingBar.textContent = `${reason} Switched active call to TCP relay.`;
       } else {
+        sendWebRtcSignal(username, { bye: true });
         updateProtocolControls();
         typingBar.textContent = `${reason} Switched to TCP.`;
       }
@@ -1637,8 +1637,10 @@
         return;
       }
       if (signal.bye) {
-        closeWebRtcPeer(username);
-        if (activeTarget === username) typingBar.textContent = `${username} ended the WebRTC connection.`;
+        closeWebRtcPeer(username, false);
+        if (activeTarget === username && !activeCallTarget) {
+          typingBar.textContent = `${username} ended the WebRTC data channel.`;
+        }
         return;
       }
       const peer = getWebRtcPeer(username);
@@ -1661,31 +1663,12 @@
       const incomingAudioCall = description.type === "offer" &&
         typeof description.sdp === "string" && description.sdp.includes("m=audio");
       if (incomingAudioCall && activeCallTarget !== username) {
-        if (!window.confirm(`Incoming UDP/WebRTC voice call from ${username}. Accept?`)) {
-          sendWebRtcSignal(username, { bye: true });
-          closeWebRtcPeer(username);
+        // Only answer audio offers for an accepted voice call
+        if (pendingIncomingCall && pendingIncomingCall.username === username) {
           return;
         }
-        try {
-          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            throw new Error("Microphone access requires HTTPS and browser support.");
-          }
-          localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          activeCallTarget = username;
-          activeCallProtocol = "webrtc";
-          currentProtocol = "webrtc";
-          updateProtocolControls();
-          localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
-        } catch (error) {
-          if (localCallStream) localCallStream.getTracks().forEach(track => track.stop());
-          localCallStream = null;
-          activeCallTarget = null;
-          activeCallProtocol = null;
-          sendWebRtcSignal(username, { bye: true });
-          closeWebRtcPeer(username);
-          typingBar.textContent = `Could not accept UDP voice call: ${error.message}`;
-          return;
-        }
+        showIncomingCallModal(username, "webrtc");
+        return;
       }
       const readyForOffer = !peer.makingOffer &&
         (pc.signalingState === "stable" || peer.settingRemoteAnswer);
@@ -1777,7 +1760,7 @@
       // Voice calls use UDP (WebRTC) by default; signaling travels over TCP
       ensureTcpAudioContext();
       webrtcRemoteAudio.play().catch(() => {});
-      closeWebRtcPeer(activeTarget);
+      closeWebRtcPeer(activeTarget, false);
       currentProtocol = "webrtc";
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1894,7 +1877,7 @@
       }
       try {
         if (protocol === "webrtc") {
-          closeWebRtcPeer(username);
+          closeWebRtcPeer(username, false);
         }
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = username;
@@ -2093,14 +2076,15 @@
       updateProtocolControls();
     }
 
-    function closeWebRtcPeer(username) {
+    function closeWebRtcPeer(username, stopCall = true) {
       const peer = rtcPeers.get(username);
       clearWebRtcConnectTimer(username);
       if (!peer) return;
       peer.pc.ontrack = null;
       peer.pc.close();
       rtcPeers.delete(username);
-      if (activeCallTarget === username && localCallStream) {
+      if (stopCall && activeCallTarget === username && localCallStream) {
+        stopCallStatsMonitor();
         localCallStream.getTracks().forEach(track => track.stop());
         localCallStream = null;
         activeCallTarget = null;
