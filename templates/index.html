@@ -1676,11 +1676,12 @@
         typingBar.textContent = "Voice calls require microphone permission in a secure HTTPS/localhost page.";
         return;
       }
-      if (currentProtocol === "tcp") {
+      if (!window.RTCPeerConnection) {
         await startTcpVoiceCall("tcp");
         return;
       }
-      // WebRTC (UDP) call: ring peer first via TCP signaling so callee clicks Accept (unlocks audio + mic)
+      // Voice calls use UDP (WebRTC) by default; signaling travels over TCP
+      currentProtocol = "webrtc";
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = activeTarget;
