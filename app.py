@@ -18,7 +18,7 @@ from udp_test_api import router as udp_test_router
 
 TCP_HOST = os.environ.get("TCP_GATEWAY_HOST", "127.0.0.1")
 TCP_PORT = int(os.environ.get("TCP_PORT", "5000"))
-WS_PING_INTERVAL = 25.0
+WS_PING_INTERVAL = 10.0
 tcp_server = TCPChatServer(host=TCP_HOST, port=TCP_PORT)
 
 

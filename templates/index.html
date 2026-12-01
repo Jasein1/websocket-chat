@@ -471,6 +471,41 @@
       padding: 0.65rem 1.1rem; background: var(--discord-red); border: none;
       border-radius: 6px; color: #fff; font-size: 0.88rem; font-weight: 600; cursor: pointer;
     }
+
+    /* Discord-Style Incoming Call Ringing Card */
+    .discord-call-card {
+      background: #1e1f22; border-radius: 16px; padding: 2rem 1.75rem;
+      width: 100%; max-width: 340px; text-align: center;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.8);
+      border: 1px solid rgba(35, 165, 90, 0.35);
+      animation: dialogPopIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .call-ring-avatar {
+      width: 76px; height: 76px; border-radius: 50%; margin: 0 auto 1rem;
+      background: var(--discord-blurple); color: #fff; font-size: 1.6rem; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 0 0 rgba(35, 165, 90, 0.7);
+      animation: discordRingPulse 1.5s infinite;
+    }
+    @keyframes discordRingPulse {
+      0% { box-shadow: 0 0 0 0 rgba(35, 165, 90, 0.65); }
+      70% { box-shadow: 0 0 0 18px rgba(35, 165, 90, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(35, 165, 90, 0); }
+    }
+    .discord-call-actions {
+      display: flex; justify-content: center; gap: 1.25rem; margin-top: 1.5rem;
+    }
+    .discord-round-call-btn {
+      width: 56px; height: 56px; border-radius: 50%; border: none; color: #fff;
+      font-size: 1.35rem; cursor: pointer; display: flex; align-items: center; justify-content: center;
+      transition: transform 0.15s, filter 0.15s;
+    }
+    .discord-round-call-btn:hover { transform: scale(1.08); filter: brightness(1.1); }
+    .discord-round-call-btn.join { background: var(--discord-green); }
+    .discord-round-call-btn.decline { background: var(--discord-red); }
+    .discord-call-btn-label {
+      font-size: 0.75rem; color: var(--discord-text-muted); margin-top: 0.4rem; font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -555,22 +590,22 @@
     </div>
   </div>
 
-  <!-- Non-blocking Incoming Voice Call Modal -->
+  <!-- Discord-Style Incoming Voice Call Modal -->
   <div id="incomingCallModal" class="discord-dialog-overlay">
-    <div class="discord-dialog-box">
-      <div class="dialog-header">
-        <div class="dialog-icon-badge">📞</div>
+    <div class="discord-call-card">
+      <div id="incomingCallAvatar" class="call-ring-avatar">📞</div>
+      <h3 id="incomingCallTitle" style="color: #fff; font-size: 1.2rem; font-weight: 700; margin-bottom: 0.25rem;">Incoming Call</h3>
+      <div id="incomingCallSubtitle" style="font-size: 0.82rem; color: var(--discord-green); font-weight: 600; margin-bottom: 0.6rem;">Transport: UDP (WebRTC)</div>
+      <p id="incomingCallBody" style="font-size: 0.85rem; color: var(--discord-text-muted); line-height: 1.4;">Someone is calling you...</p>
+      <div class="discord-call-actions">
         <div>
-          <h3 id="incomingCallTitle">Incoming Voice Call</h3>
-          <span id="incomingCallSubtitle" style="font-size: 0.8rem; color: var(--discord-text-muted);">Transport: UDP (WebRTC)</span>
+          <button type="button" class="discord-round-call-btn decline" title="Decline" onclick="declineIncomingCall()">✕</button>
+          <div class="discord-call-btn-label">Decline</div>
         </div>
-      </div>
-      <div class="dialog-body">
-        <p id="incomingCallBody">Someone is calling you. Click Accept to grant microphone access and join the call.</p>
-      </div>
-      <div class="dialog-actions">
-        <button type="button" class="call-btn-decline" onclick="declineIncomingCall()">Decline</button>
-        <button type="button" class="call-btn-accept" onclick="acceptIncomingCall()">Accept Call</button>
+        <div>
+          <button type="button" class="discord-round-call-btn join" title="Join Call" onclick="acceptIncomingCall()">📞</button>
+          <div class="discord-call-btn-label">Join Call</div>
+        </div>
       </div>
     </div>
   </div>
@@ -1345,10 +1380,11 @@
     function showIncomingCallModal(username, protocol) {
       pendingIncomingCall = { username, protocol };
       const label = protocol === "webrtc" ? "UDP (WebRTC)" : "TCP";
-      document.getElementById("incomingCallTitle").textContent = `Incoming Call from @${username}`;
+      document.getElementById("incomingCallAvatar").textContent = username.substring(0, 2).toUpperCase();
+      document.getElementById("incomingCallTitle").textContent = `@${username} is calling`;
       document.getElementById("incomingCallSubtitle").textContent = `Transport: ${label}`;
       document.getElementById("incomingCallBody").textContent =
-        `@${username} is inviting you to a ${label} voice call. Click Accept to enable your microphone and join.`;
+        `Click Join Call to connect your microphone and talk with @${username}.`;
       document.getElementById("incomingCallModal").classList.add("open");
     }
 
@@ -2096,10 +2132,12 @@
       userListEl.innerHTML = "";
 
       if (activeTarget !== "all" && !others.includes(activeTarget)) {
-        typingBar.textContent = `@${activeTarget} went offline.`;
-        if (activeCallTarget === activeTarget) {
+        const leftPeer = activeTarget;
+        if (activeCallTarget === leftPeer) {
           endVoiceCall();
         }
+        switchTarget("all", "general", false);
+        typingBar.textContent = `@${leftPeer} disconnected — returned to #general.`;
       }
 
       others.forEach(u => {
@@ -2265,6 +2303,14 @@
     function escapeHtml(str) {
       return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
+
+    function cleanupOnUnload() {
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        try { socket.close(1000, "page_unload"); } catch (e) {}
+      }
+    }
+    window.addEventListener("beforeunload", cleanupOnUnload);
+    window.addEventListener("pagehide", cleanupOnUnload);
   </script>
 </body>
 </html>
