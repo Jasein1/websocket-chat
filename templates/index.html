@@ -1457,7 +1457,10 @@
       }
       if (peer) return peer;
 
-      const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
+      const pc = new RTCPeerConnection({
+        iceServers: rtcIceServers,
+        iceCandidatePoolSize: 4
+      });
       peer = {
         pc,
         channel: null,
@@ -1874,9 +1877,9 @@
           rtcConnectTimers.set(username, window.setTimeout(() => {
             if (activeCallTarget === username && activeCallProtocol === "webrtc" &&
                 !["connected", "completed"].includes(peer.pc.iceConnectionState)) {
-              fallbackToTcp(username, peer, "Direct UDP timed out (8s) —");
+              fallbackToTcp(username, peer, "Direct UDP timed out (12s) —");
             }
-          }, 8000));
+          }, 12000));
           typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
         } else {
           activeCallProtocol = "tcp";
