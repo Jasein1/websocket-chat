@@ -102,7 +102,9 @@ def get_ice_servers() -> List[Dict[str, Any]]:
     rtc_ice_servers: List[Dict[str, Any]] = [
         {"urls": "stun:stun.l.google.com:19302"},
         {"urls": "stun:stun1.l.google.com:19302"},
+        {"urls": "stun:stun2.l.google.com:19302"},
         {"urls": "stun:stun.cloudflare.com:3478"},
+        {"urls": "stun:stun.relay.metered.ca:80"},
     ]
     turn_urls = os.environ.get("TURN_URLS", "").strip()
     if turn_urls:
@@ -330,6 +332,15 @@ async def websocket_endpoint(websocket: WebSocket, username: str) -> None:
                 call_key = manager.voice_call_key(username, target)
                 call = manager.voice_calls.get(call_key)
                 if action == "invite":
+                    # Prune stale unaccepted invites or calls whose peers disconnected
+                    for existing_key, existing_call in list(manager.voice_calls.items()):
+                        if (
+                            manager.get_socket_by_username(existing_key[0]) is None
+                            or manager.get_socket_by_username(existing_key[1]) is None
+                            or (not existing_call.get("accepted") and existing_call.get("caller") == username)
+                        ):
+                            manager.voice_calls.pop(existing_key, None)
+                    call = manager.voice_calls.get(call_key)
                     if call is not None or any(
                         username in key or target in key for key in manager.voice_calls
                     ):

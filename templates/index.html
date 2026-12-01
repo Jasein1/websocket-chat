@@ -712,7 +712,7 @@
       </div>
 
       <section id="chatFeed" class="chat-feed"></section>
-      <audio id="webrtcRemoteAudio" autoplay style="display:none;"></audio>
+      <audio id="webrtcRemoteAudio" autoplay playsinline style="display:none;"></audio>
 
       <div id="typingBar" class="typing-status-row"></div>
 
@@ -1701,13 +1701,60 @@
           await pc.addIceCandidate(peer.candidates.shift());
         }
         if (description.type === "offer") {
-          await pc.setLocalDescription();
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
           sendWebRtcSignal(username, { description: pc.localDescription });
         }
       } catch (error) {
         peer.settingRemoteAnswer = false;
         typingBar.textContent = `WebRTC signaling failed: ${error.message}`;
       }
+    }
+
+    let callStatsTimer = null;
+
+    function stopCallStatsMonitor() {
+      if (callStatsTimer !== null) {
+        window.clearInterval(callStatsTimer);
+        callStatsTimer = null;
+      }
+    }
+
+    function startCallStatsMonitor(username) {
+      stopCallStatsMonitor();
+      callStatsTimer = window.setInterval(async () => {
+        if (!activeCallTarget || activeCallTarget !== username) {
+          stopCallStatsMonitor();
+          return;
+        }
+        const textEl = document.getElementById("activeCallText");
+        if (!textEl) return;
+        if (activeCallProtocol !== "webrtc") {
+          textEl.textContent = `TCP Relay Voice Call with @${username}`;
+          return;
+        }
+        const peer = rtcPeers.get(username);
+        if (!peer) return;
+        try {
+          const stats = await peer.pc.getStats();
+          let txPkts = 0, rxPkts = 0, rttMs = null, candType = "";
+          stats.forEach(report => {
+            if (report.type === "outbound-rtp" && report.kind === "audio") txPkts = report.packetsSent || 0;
+            if (report.type === "inbound-rtp" && report.kind === "audio") rxPkts = report.packetsReceived || 0;
+            if (report.type === "candidate-pair" && report.state === "succeeded") {
+              if (typeof report.currentRoundTripTime === "number") {
+                rttMs = Math.round(report.currentRoundTripTime * 1000);
+              }
+            }
+            if (report.type === "remote-candidate" && report.protocol) {
+              candType = report.candidateType || report.protocol;
+            }
+          });
+          const ice = peer.pc.iceConnectionState;
+          const rttStr = rttMs !== null ? ` • RTT ${rttMs}ms` : "";
+          textEl.textContent = `UDP Voice @${username} (${ice}) • TX ${txPkts} / RX ${rxPkts} pkts${rttStr}`;
+        } catch (e) {}
+      }, 1000);
     }
 
     async function toggleVoiceCall() {
@@ -1729,6 +1776,7 @@
       }
       // Voice calls use UDP (WebRTC) by default; signaling travels over TCP
       ensureTcpAudioContext();
+      webrtcRemoteAudio.play().catch(() => {});
       closeWebRtcPeer(activeTarget);
       currentProtocol = "webrtc";
       try {
@@ -1772,12 +1820,14 @@
         window.clearTimeout(tcpCallTimer);
         tcpCallTimer = null;
       }
+      stopCallStatsMonitor();
       updateProtocolControls();
       typingBar.textContent = "Voice call ended.";
     }
 
     function stopLocalCallForPeer(username, notify) {
       if (activeCallTarget !== username || activeCallProtocol !== "webrtc") return;
+      stopCallStatsMonitor();
       const peer = rtcPeers.get(username);
       if (peer && localCallStream) {
         for (const track of localCallStream.getTracks()) {
@@ -1843,17 +1893,21 @@
         return;
       }
       try {
+        if (protocol === "webrtc") {
+          closeWebRtcPeer(username);
+        }
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         activeCallTarget = username;
         activeCallProtocol = protocol;
         if (protocol === "webrtc") {
           currentProtocol = "webrtc";
           const peer = getWebRtcPeer(username);
-          // Callee waits for caller's SDP offer to avoid offer-glare collisions
+          // Callee waits for caller's explicit SDP offer to avoid offer-glare collisions
           peer.suppressOffer = true;
           localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
           webrtcRemoteAudio.play().catch(() => {});
           sendTcpVoiceCall(username, "accept", "webrtc");
+          startCallStatsMonitor(username);
           typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
         } else {
           sendTcpVoiceCall(username, "accept", "tcp");
@@ -1869,7 +1923,7 @@
       }
     }
 
-    function handleTcpVoiceCall(payload) {
+    async function handleTcpVoiceCall(payload) {
       const username = payload.sender;
       const proto = payload.protocol || "tcp";
       if (payload.action === "incoming") {
@@ -1882,16 +1936,28 @@
         if (proto === "webrtc") {
           activeCallProtocol = "webrtc";
           const peer = getWebRtcPeer(username);
-          peer.suppressOffer = false;
+          peer.suppressOffer = true;
           localCallStream.getAudioTracks().forEach(track => peer.pc.addTrack(track, localCallStream));
           webrtcRemoteAudio.play().catch(() => {});
+          startCallStatsMonitor(username);
+          try {
+            peer.makingOffer = true;
+            const offer = await peer.pc.createOffer();
+            await peer.pc.setLocalDescription(offer);
+            sendWebRtcSignal(username, { description: peer.pc.localDescription });
+          } catch (err) {
+            typingBar.textContent = `WebRTC offer failed: ${err.message}`;
+          } finally {
+            peer.makingOffer = false;
+            peer.suppressOffer = false;
+          }
           clearWebRtcConnectTimer(username);
           rtcConnectTimers.set(username, window.setTimeout(() => {
             if (activeCallTarget === username && activeCallProtocol === "webrtc" &&
                 !["connected", "completed"].includes(peer.pc.iceConnectionState)) {
-              fallbackToTcp(username, peer, "Direct UDP blocked (4s) —");
+              fallbackToTcp(username, peer, "Direct UDP blocked (12s) —");
             }
-          }, 4000));
+          }, 12000));
           typingBar.textContent = `Connecting UDP (WebRTC) call with ${username}…`;
         } else {
           activeCallProtocol = "tcp";
@@ -2003,6 +2069,7 @@
     }
 
     function stopTcpVoiceCall() {
+      stopCallStatsMonitor();
       if (tcpCallTimer !== null) window.clearTimeout(tcpCallTimer);
       tcpCallTimer = null;
       if (tcpCallProcessor) {
@@ -2147,8 +2214,13 @@
           return;
         }
         if (payload.type === "voice-call-error") {
-          typingBar.textContent = payload.error || "TCP voice call failed.";
-          if (activeCallProtocol === "tcp") stopTcpVoiceCall();
+          typingBar.textContent = payload.error || "Voice call failed.";
+          if (tcpCallTimer !== null) { window.clearTimeout(tcpCallTimer); tcpCallTimer = null; }
+          if (activeCallProtocol === "webrtc" && activeCallTarget) {
+            stopLocalCallForPeer(activeCallTarget, false);
+          } else {
+            stopTcpVoiceCall();
+          }
           return;
         }
 
@@ -2156,6 +2228,7 @@
           window.lastKnownUsers = payload.users || [];
           updateUserListUI();
           if (currentProtocol === "webrtc" && activeTarget !== "all" &&
+              !activeCallTarget && !rtcPeers.has(activeTarget) &&
               window.lastKnownUsers.includes(activeTarget)) {
             startWebRtcPeer(activeTarget);
           }
