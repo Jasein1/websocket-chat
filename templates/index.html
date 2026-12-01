@@ -448,6 +448,29 @@
       .composer-wrapper { padding-bottom: 0.4rem; }
       .popover-body { max-height: 150px; }
     }
+
+    /* Active Voice Call Banner */
+    .active-call-banner {
+      display: none; align-items: center; justify-content: space-between; gap: 0.75rem;
+      background: linear-gradient(90deg, rgba(35, 165, 90, 0.18), rgba(88, 101, 242, 0.18));
+      border-bottom: 1px solid rgba(35, 165, 90, 0.35);
+      padding: 0.5rem 0.85rem; flex-shrink: 0; flex-wrap: wrap;
+    }
+    .active-call-banner.active { display: flex; }
+    .call-banner-info { display: flex; align-items: center; gap: 0.6rem; font-size: 0.85rem; font-weight: 600; color: var(--discord-header); }
+    .call-proto-pill {
+      font-size: 0.72rem; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 999px;
+      background: rgba(88, 101, 242, 0.25); color: #fff; border: 1px solid rgba(88, 101, 242, 0.5);
+    }
+    .call-banner-actions { display: flex; align-items: center; gap: 0.45rem; }
+    .call-btn-accept {
+      padding: 0.65rem 1.1rem; background: var(--discord-green); border: none;
+      border-radius: 6px; color: #fff; font-size: 0.88rem; font-weight: 600; cursor: pointer;
+    }
+    .call-btn-decline {
+      padding: 0.65rem 1.1rem; background: var(--discord-red); border: none;
+      border-radius: 6px; color: #fff; font-size: 0.88rem; font-weight: 600; cursor: pointer;
+    }
   </style>
 </head>
 <body>
@@ -528,6 +551,26 @@
       </div>
       <div class="dialog-actions">
         <button type="button" class="discord-btn-secondary" onclick="closeMicPermissionDeniedModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-blocking Incoming Voice Call Modal -->
+  <div id="incomingCallModal" class="discord-dialog-overlay">
+    <div class="discord-dialog-box">
+      <div class="dialog-header">
+        <div class="dialog-icon-badge">📞</div>
+        <div>
+          <h3 id="incomingCallTitle">Incoming Voice Call</h3>
+          <span id="incomingCallSubtitle" style="font-size: 0.8rem; color: var(--discord-text-muted);">Transport: UDP (WebRTC)</span>
+        </div>
+      </div>
+      <div class="dialog-body">
+        <p id="incomingCallBody">Someone is calling you. Click Accept to grant microphone access and join the call.</p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="call-btn-decline" onclick="declineIncomingCall()">Decline</button>
+        <button type="button" class="call-btn-accept" onclick="acceptIncomingCall()">Accept Call</button>
       </div>
     </div>
   </div>
@@ -620,6 +663,18 @@
           </div>
         </div>
       </header>
+
+      <div id="activeCallBanner" class="active-call-banner">
+        <div class="call-banner-info">
+          <span class="rec-pulse-dot" style="background: var(--discord-green); box-shadow: 0 0 8px var(--discord-green);"></span>
+          <span id="activeCallText">On call</span>
+          <span id="activeCallProtoPill" class="call-proto-pill">TCP</span>
+        </div>
+        <div class="call-banner-actions">
+          <button type="button" id="muteCallBtn" class="voice-chip-btn review" onclick="toggleMuteCall()">🎙️ Mute</button>
+          <button type="button" class="voice-chip-btn discard" onclick="endVoiceCall()">📞 Hang up</button>
+        </div>
+      </div>
 
       <section id="chatFeed" class="chat-feed"></section>
       <audio id="webrtcRemoteAudio" autoplay style="display:none;"></audio>
@@ -1257,6 +1312,64 @@
         socketBadge.className = "socket-status-pill offline";
         socketStatusText.textContent = "Disconnected";
       }
+      updateActiveCallBanner();
+    }
+
+    let pendingIncomingCall = null;
+    let isCallMuted = false;
+
+    function updateActiveCallBanner() {
+      const banner = document.getElementById("activeCallBanner");
+      const textEl = document.getElementById("activeCallText");
+      const pillEl = document.getElementById("activeCallProtoPill");
+      const muteBtn = document.getElementById("muteCallBtn");
+      if (!banner) return;
+      if (activeCallTarget) {
+        banner.classList.add("active");
+        textEl.textContent = localCallStream ? `Voice Call with @${activeCallTarget}` : `Calling @${activeCallTarget}…`;
+        pillEl.textContent = activeCallProtocol === "webrtc" ? "UDP (WebRTC)" : "TCP";
+        if (muteBtn) muteBtn.textContent = isCallMuted ? "🔇 Unmute" : "🎙️ Mute";
+      } else {
+        banner.classList.remove("active");
+        isCallMuted = false;
+      }
+    }
+
+    function toggleMuteCall() {
+      if (!localCallStream) return;
+      isCallMuted = !isCallMuted;
+      localCallStream.getAudioTracks().forEach(t => { t.enabled = !isCallMuted; });
+      updateActiveCallBanner();
+    }
+
+    function showIncomingCallModal(username, protocol) {
+      pendingIncomingCall = { username, protocol };
+      const label = protocol === "webrtc" ? "UDP (WebRTC)" : "TCP";
+      document.getElementById("incomingCallTitle").textContent = `Incoming Call from @${username}`;
+      document.getElementById("incomingCallSubtitle").textContent = `Transport: ${label}`;
+      document.getElementById("incomingCallBody").textContent =
+        `@${username} is inviting you to a ${label} voice call. Click Accept to enable your microphone and join.`;
+      document.getElementById("incomingCallModal").classList.add("open");
+    }
+
+    function hideIncomingCallModal() {
+      document.getElementById("incomingCallModal").classList.remove("open");
+    }
+
+    async function acceptIncomingCall() {
+      const req = pendingIncomingCall;
+      pendingIncomingCall = null;
+      hideIncomingCallModal();
+      if (!req) return;
+      await acceptTcpVoiceCall(req.username, req.protocol);
+    }
+
+    function declineIncomingCall() {
+      const req = pendingIncomingCall;
+      pendingIncomingCall = null;
+      hideIncomingCallModal();
+      if (!req) return;
+      sendTcpVoiceCall(req.username, "decline", req.protocol);
     }
 
     async function switchProtocol(protocol) {
@@ -1430,17 +1543,6 @@
       const peer = getWebRtcPeer(username);
       if (myUsername.localeCompare(username) < 0 && !peer.channel) {
         attachWebRtcDataChannel(username, peer, peer.pc.createDataChannel("chat"));
-      }
-      if (!rtcConnectTimers.has(username)) {
-        const timer = window.setTimeout(() => {
-          if (peer.channel && peer.channel.readyState === "open") return;
-          fallbackToTcp(
-            username,
-            peer,
-            `No WebRTC data channel connected to ${username} within 8 seconds.`
-          );
-        }, 8000);
-        rtcConnectTimers.set(username, timer);
       }
     }
 
@@ -1683,12 +1785,7 @@
       const username = payload.sender;
       const proto = payload.protocol || "tcp";
       if (payload.action === "incoming") {
-        const label = proto === "webrtc" ? "UDP (WebRTC)" : "TCP";
-        if (window.confirm(`Incoming ${label} voice call from ${username}. Accept?`)) {
-          acceptTcpVoiceCall(username, proto);
-        } else {
-          sendTcpVoiceCall(username, "decline", proto);
-        }
+        showIncomingCallModal(username, proto);
         return;
       }
       if (payload.action === "accepted" && activeCallTarget === username && localCallStream) {
