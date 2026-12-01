@@ -1603,6 +1603,16 @@
       if (!peer.channel) {
         attachWebRtcDataChannel(username, peer, peer.pc.createDataChannel("chat"));
       }
+      clearWebRtcConnectTimer(username);
+      rtcConnectTimers.set(username, window.setTimeout(() => {
+        if (!["connected", "completed"].includes(peer.pc.iceConnectionState)) {
+          fallbackToTcp(
+            username,
+            peer,
+            `Direct UDP (WebRTC) to ${username} timed out (8s — NAT/firewall may require TURN).`
+          );
+        }
+      }, 8000));
     }
 
     async function handleWebRtcSignal(username, signal) {
@@ -1704,6 +1714,7 @@
         return;
       }
       // Voice calls use UDP (WebRTC) by default; signaling travels over TCP
+      closeWebRtcPeer(activeTarget);
       currentProtocol = "webrtc";
       try {
         localCallStream = await navigator.mediaDevices.getUserMedia({ audio: true });
